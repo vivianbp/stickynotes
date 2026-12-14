@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Route stickynotes tickets to the Claude that owns their project (the `cc` tmux layout: session "claude", one window per folder,
+each window tagged @ccdir). The mapping board-project -> folder is ~/.config/stickynotes/claude-map.json.
+
+  claude-route map                       projects, their folders and whether each has a live Claude window
+  claude-route whoami [dir]              the board project a folder belongs to (default: the current folder); prints nothing if none
+  claude-route sync                      add board projects missing from the map (folder ~/projects/<slug> if it exists)
+  claude-route ensure [project ...]      start a Claude window for mapped projects that have none (`ccdd`, detached)
+  claude-route send <ticket-id> [text]   tell the ticket's project Claude to work on it; text defaults to the standard work prompt
+  claude-route dispatch                  one message per project that has selected tickets, to that project's Claude only
+Options for send/dispatch: --dry-run (show, don't type), --start (start the window first if missing), --force (type even if the Claude looks busy).
+Env: STICKY_URL (default http://127.0.0.1:8787), CLAUDE_ROUTE_MAP, CC_SESSION (default from the map, else "claude").
+"""
+import json, os, re, subprocess, sys, time, unicodedata, urllib.request
+from pathlib import Path
+
+HOME = Path.home()
+MAP = Path(os.environ.get("CLAUDE_ROUTE_MAP", HOME / ".config/stickynotes/claude-map.json"))
+URL = os.environ.get("STICKY_URL", "http://127.0.0.1:8787").rstrip("/")
+ZSH_CC = HOME / ".config/zsh/claude-tmux.zsh"
+WORK_TEXT = "work on selected (from kanban)"
+
+
+def load_map():
+    return json.loads(MAP.read_text())
+
+
+def save_map(m):
+    MAP.write_text(json.dumps(m, indent=2, ensure_ascii=False) + "\n")
+
+
+def board():
+    with urllib.request.urlopen(URL + "/api/board", timeout=10) as r:
+        return json.load(r)["board"]
+
+
+def tmux(*a):
+    return subprocess.run(["tmux", *a], capture_output=True, text=True)
+
+
+def session(m):
+    return os.environ.get("CC_SESSION") or m.get("session", "claude")
+
+
+def windows(m):
+    """{folder: window_id} for the live windows of the session."""
+    r = tmux("list-windows", "-t", session(m), "-F", "#{window_id}\t#{@ccdir}")
+    out = {}
+    for line in r.stdout.splitlines():
+        wid, _, d = line.partition("\t")
+        if d:
+            out[d] = wid
+    return out
+
+
+def norm(s):
+    return unicodedata.normalize("NFC", s).casefold()
+
+
+def project_entry(m, name):
+    for k, v in m["projects"].items():
+        if norm(k) == norm(name):
+            return k, v
+    return None, None
+
+
+def whoami(m, d):
+    d = str(Path(d).resolve())
+    best, blen = None, -1
+    for k, v in m["projects"].items():
+        for f in ([v.get("dir")] if v.get("dir") else []) + v.get("also", []):
+            if d == f or d.startswith(f.rstrip("/") + "/"):
+                if len(f) > blen:
+                    best, blen = k, len(f)
+    return best
+
+
+def busy(wid):
+    """Heuristic: Claude Code shows 'esc to interrupt' while it is working."""
+    r = tmux("capture-pane", "-p", "-t", wid)
+    lines = [l for l in r.stdout.splitlines() if l.strip()]  # capture-pane pads with blank lines
+    return "esc to interrupt" in "\n".join(lines[-8:])
+
+
+def start_window(folder):
+    cmd = f"source {ZSH_CC} && ccdd {folder}"
+    r = subprocess.run(["zsh", "-c", cmd], capture_output=True, text=True)
+    return r.returncode == 0, (r.stdout + r.stderr).strip()
+
+
+def deliver(m, project, text, opts):
+    """Type [text] into the Claude window that owns [project]. Returns a one-line status."""
+    key, entry = project_entry(m, project)
+    if not entry:
+        return f"{project}: not in the map (run: claude-route sync)"
+    folder = entry.get("dir")
+    if not folder:
+        return f"{key}: no Claude folder set in the map"
+    wins = windows(m)
+    if folder not in wins:
+        if "--start" in opts and "--dry-run" not in opts:
+            ok, msg = start_window(folder)
+            time.sleep(2)
+            wins = windows(m)
+            if not ok or folder not in wins:
+                return f"{key}: could not start a window for {folder}: {msg}"
+        else:
+            return f"{key}: no window for {folder} (use --start, or `cc` in that folder)"
+    wid = wins[folder]
+    if "--dry-run" in opts:
+        return f"{key}: would type into window {wid} ({folder}): {text!r}"
+    if busy(wid) and "--force" not in opts:
+        return f"{key}: its Claude looks busy; not typing (use --force)"
+    tmux("send-keys", "-t", wid, "-l", text)
+    time.sleep(0.3)
+    tmux("send-keys", "-t", wid, "Enter")
+    return f"{key}: sent to window {wid} ({folder})"
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(__doc__); return 0
+    cmd, rest = argv[0], argv[1:]
+    opts = [a for a in rest if a.startswith("--")]
+    args = [a for a in rest if not a.startswith("--")]
+    m = load_map()
+
+    if cmd == "map":
+        wins = windows(m)
+        for k, v in m["projects"].items():
+            d = v.get("dir")
+            state = "-" if not d else ("live " + wins[d] if d in wins else "no window")
+            print(f"{k:24} {d or '(no folder)':48} {state}")
+    elif cmd == "whoami":
+        p = whoami(m, args[0] if args else os.getcwd())
+        if p:
+            print(p)
+        return 0 if p else 1
+    elif cmd == "sync":
+        have = {norm(k) for k in m["projects"]}
+        for p in board()["projects"]:
+            if norm(p["name"]) in have:
+                continue
+            slug = re.sub(r"[^a-z0-9]+", "-", unicodedata.normalize("NFKD", p["name"]).encode("ascii", "ignore").decode().lower()).strip("-")
+            d = HOME / "projects" / slug
+            m["projects"][p["name"]] = {"dir": str(d) if d.is_dir() else None, "also": []}
+            print(f"added {p['name']}: {d if d.is_dir() else '(no folder ~/projects/' + slug + ' yet; set it in the map)'}")
+        save_map(m)
+    elif cmd == "ensure":
+        wins = windows(m)
+        for k, v in m["projects"].items():
+            if args and norm(k) not in {norm(a) for a in args}:
+                continue
+            d = v.get("dir")
+            if not d or not Path(d).is_dir() or d in wins:
+                continue
+            ok, msg = start_window(d)
+            print(f"{k}: started {d}" if ok else f"{k}: failed: {msg}")
+    elif cmd == "send":
+        if not args:
+            print("usage: claude-route send <ticket-id> [text]"); return 2
+        b = board()
+        hit = next(((p, t) for p in b["projects"] for t in p["tickets"] if t["id"] == args[0]), None)
+        if not hit:
+            print(f"no ticket {args[0]}"); return 1
+        p, t = hit
+        text = " ".join(args[1:]) or f"{WORK_TEXT} (ticket {t['id']}: {t['title']})"
+        print(deliver(m, p["name"], text, opts))
+    elif cmd == "dispatch":
+        b = board()
+        per = {}
+        for p in b["projects"]:
+            n = sum(1 for t in p["tickets"] if t.get("sel") and not t.get("done"))
+            if n:
+                per[p["name"]] = n
+        if not per:
+            print("nothing selected"); return 0
+        for name, n in per.items():
+            print(deliver(m, name, f"{WORK_TEXT}: {n} selected ticket{'s' if n != 1 else ''} in {name}", opts))
+    else:
+        print(__doc__); return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

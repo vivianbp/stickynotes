@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#1f2430">
+<title>Sticky Notes Board</title>
+<style>
+:root{--bg:#1f2430;--col:#2a3040;--ink:#e8ebf2;--mut:#98a2b8;--acc:#ffd166;--line:#3a4256}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:15px/1.4 system-ui,sans-serif}
+body{display:flex;flex-direction:column;padding-top:env(safe-area-inset-top)}
+header{display:flex;gap:8px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+header h1{font-size:16px;margin:0 auto 0 0}
+button,select,input,textarea{font:inherit;color:inherit}
+button{background:var(--col);border:1px solid var(--line);border-radius:8px;padding:6px 10px;cursor:pointer}
+button:hover{border-color:var(--acc)}
+button:disabled{opacity:.5;cursor:default}
+button.pri{background:var(--acc);color:#222;border-color:var(--acc);font-weight:600}
+button.on{background:#3b8f5a;border-color:#3b8f5a}
+input,textarea,select{background:#161a24;border:1px solid var(--line);border-radius:8px;padding:7px 9px;width:100%}
+textarea{resize:vertical;min-height:70px}
+#board{flex:1;display:flex;gap:12px;padding:12px;overflow:auto;align-items:flex-start;scroll-snap-type:x proximity}
+.col{background:var(--col);border-radius:12px;min-width:270px;width:270px;max-height:100%;display:flex;flex-direction:column;scroll-snap-align:start}
+.col.over{outline:2px dashed var(--acc)}
+.colh{padding:10px 12px;border-bottom:1px solid var(--line)}
+.colh .t{display:flex;justify-content:space-between;gap:6px;font-weight:700}
+.colh .d{color:var(--mut);font-size:12px;margin-top:2px}
+.cards{padding:10px;overflow:auto;display:flex;flex-direction:column;gap:10px;min-height:40px}
+.grp{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);margin:4px 2px -4px}
+.note{border-radius:4px 4px 10px 4px;padding:10px;color:#1d1d1d;cursor:pointer;box-shadow:0 3px 8px #0006;position:relative}
+.note b{display:block;word-break:break-word}
+.note small{opacity:.75;margin-right:6px}
+.note.done{opacity:.55}.note.done b{text-decoration:line-through}
+.note.late .due{color:#a3171e;font-weight:700;opacity:1}
+.note.glow{animation:g 1.4s infinite alternate}
+@keyframes g{from{box-shadow:0 0 4px 1px #fff8}to{box-shadow:0 0 16px 5px #ffd166}}
+.bar{height:4px;background:#0003;border-radius:2px;margin-top:6px}.bar i{display:block;height:100%;background:#2d7a46;border-radius:2px}
+.addrow{display:flex;gap:6px;margin:0 10px 10px}.addrow button{flex:1}
+.note.simple{background:#f4f0dc;padding:8px 10px}.note.simple span{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap;word-break:break-word}
+.newcol{min-width:200px;align-self:flex-start}
+.note.picked{outline:3px solid #4fc3f7;outline-offset:2px}
+.note.picked::after{content:"✓";position:absolute;top:-9px;right:-9px;width:20px;height:20px;border-radius:50%;background:#4fc3f7;color:#0b2230;font:700 13px/20px system-ui;text-align:center}
+body.selecting .colh{cursor:pointer}body.selecting .colh:hover{background:#4fc3f71f}
+body.selecting .note{cursor:copy}
+#selbtn.on{background:#1f6f8f;border-color:#4fc3f7}
+dialog{background:var(--col);color:var(--ink);border:1px solid var(--line);border-radius:14px;width:min(600px,94vw);max-height:92vh;padding:16px}
+dialog::backdrop{background:#000a}
+dialog label{display:block;margin:10px 0 3px;color:var(--mut);font-size:12px}
+.row{display:flex;gap:6px;align-items:center;margin:4px 0}
+.row input[type=checkbox]{width:auto}
+.row.done input[type=text]{text-decoration:line-through;opacity:.6}
+.spread{display:flex;justify-content:space-between;gap:8px;margin-top:14px;flex-wrap:wrap}
+pre.md{white-space:pre-wrap;background:#161a24;border-radius:8px;padding:10px;max-height:40vh;overflow:auto;margin:6px 0}
+.tag{display:inline-block;background:#0002;border-radius:10px;padding:0 7px;font-size:11px;margin-right:4px}
+#idea{display:flex;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line)}#idea input{flex:1;font-size:16px}#idea select{width:auto;max-width:34vw}
+.toast{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);background:#000c;padding:8px 14px;border-radius:20px}
+.tabs{display:flex;gap:6px;margin-bottom:6px}.tabs button.sel{border-color:var(--acc);color:var(--acc)}
+.msgs{display:flex;flex-direction:column;gap:8px;max-height:50vh;overflow:auto;padding:4px 2px}
+.m{padding:8px 10px;border-radius:12px;white-space:pre-wrap;max-width:88%;word-break:break-word}
+.m.user{align-self:flex-end;background:#3a4256}.m.assistant{align-self:flex-start;background:#161a24}.m.error{align-self:flex-start;color:#ff9b9b;background:#161a24}
+.send{display:flex;gap:6px;margin-top:8px;align-items:flex-end}.send textarea{min-height:44px}
+</style>
+</head>
+<body>
+<header>
+  <h1>🗒️ Sticky Notes <small id="sync" style="color:var(--mut);font-weight:400"></small></h1>
+  <button id="selbtn" title="Pick tickets for Claude: then say &quot;work on selected&quot; or &quot;plan stickynotes&quot;">☑ Select for work</button>
+  <button id="selclr" hidden>Clear selection</button>
+  <button id="agentbtn" title="Allow the agent API (window.stickynotes) to write">Agent write: off</button>
+  <button id="files">📁 Files</button>
+  <button id="exp">Export</button>
+  <button id="imp">Import</button>
+</header>
+<form id="idea"><select id="ideaproj" title="Project for the new ticket"></select><input id="ideain" placeholder="💡 Add a task or idea" autocomplete="off"><button type="button" id="mic" hidden title="Dictate">🎤</button><button class="pri" id="ideago">Add</button><button type="button" id="gear" title="Settings">⚙</button></form>
+<div id="board"></div>
+
+<dialog id="dlg"></dialog>
+<dialog id="cfm"><p>Discard your unsaved changes?</p><div class="spread"><span></span><span><button id="cfmk" autofocus>Keep editing</button> <button class="pri" id="cfmy">Discard</button></span></div></dialog>
+
+<script>
+"use strict";
+/* Model: one column per PROJECT (a permanent "Catchall" project holds one-off things);
+   each project holds TICKETS; each ticket has its own planning chat. */
+const PASTEL=["#ffe08a","#bfe3b4","#b7d7f5","#f5b7c8","#d4c2f0","#ffc99a","#aee8e0","#e6e6a0"];
+const uid=()=>Math.random().toString(36).slice(2,10);
+const KEY="stickynotes.v2",OLDKEY="stickynotes.v1";
+let mem=null;
+const store={
+  get(k=KEY){try{return localStorage.getItem(k)}catch(e){return k===KEY?mem:null}},
+  set(v){try{localStorage.setItem(KEY,v)}catch(e){mem=v}}
+};
+const newCatchall=()=>({id:uid(),name:"Catchall",desc:"Small one-off things.",catchall:true,tickets:[]});
+const firstLine=v=>String(v).split("\n")[0].trim().slice(0,80);
+const newTicket=(title,o={})=>({id:uid(),kind:o.kind==="simple"?"simple":"full",title,category:o.category||"",desc:o.desc||"",due:o.due||"",done:false,
+  criteria:(o.criteria||[]).map(x=>({text:x,done:false})),artifacts:[],chat:[]});
+function migrate(o){ /* v1 (columns of tasks) -> v2 (projects of tickets) */
+  if(o&&o.v===2)return o;
+  const ps=((o&&o.projects)||[]).map(p=>({id:p.id||uid(),name:p.name||"Project",desc:"",tickets:(p.columns||[]).flatMap((c,ci,a)=>
+    (c.tasks||[]).map(t=>({id:t.id||uid(),title:t.title,category:t.category||"",desc:t.desc||"",due:"",
+      done:a.length>1&&ci===a.length-1,criteria:t.criteria||[],artifacts:t.artifacts||[],chat:[]})))}));
+  return {v:2,agent:!!(o&&o.agent),projects:ps};
+}
+function norm(s){
+  s.v=2;s.agent=!!s.agent;s.chat=!!s.chat; /* planning chat is opt-in (needs an LLM) */ s.projects=Array.isArray(s.projects)?s.projects:[];
+  if(!s.projects.some(p=>p.catchall))s.projects.unshift(newCatchall());
+  s.projects.forEach(p=>{p.id=p.id||uid();p.desc=p.desc||"";p.tickets=p.tickets||[];p.tickets.forEach(t=>{t.id=t.id||uid();t.criteria=t.criteria||[];t.artifacts=t.artifacts||[];t.chat=t.chat||[];t.due=t.due||"";t.category=t.category||"";t.desc=t.desc||"";t.kind=t.kind==="simple"?"simple":"full";t.sel=!!t.sel})});
+  return s;
+}
+let S;
+try{S=JSON.parse(store.get())}catch(e){}
+if(!S){try{const o=JSON.parse(store.get(OLDKEY));if(o)S=migrate(o)}catch(e){}}
+S=norm(S||{projects:[]});
+/* Storage: localStorage always; when served by server/server.py the board is also synced to /api/board (shared with the MCP tools). */
+let remote=false,rev=0,pushT=null,pushing=false,dirty=false;
+const save=()=>{store.set(JSON.stringify(S));if(remote){dirty=true;clearTimeout(pushT);pushT=setTimeout(push,300)}};
+function syncState(t){const e=document.getElementById("sync");if(e)e.textContent=t}
+async function push(){
+  if(pushing){pushT=setTimeout(push,300);return}
+  dirty=false;pushing=true;
+  try{const r=await fetch("/api/board",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify({rev,board:S})});
+    const j=await r.json();if(r.status===409)adopt(j);else if(r.ok){rev=j.rev;syncState("● synced")}}
+  catch(e){syncState("○ offline")}finally{pushing=false}
+}
+function adopt(j){ /* server copy changed under us: take it */
+  if(!j.board)return;rev=j.rev;
+  if($("#dlg").open)$("#dlg").close();
+  S=norm(j.board);store.set(JSON.stringify(S));render();syncState("● synced");
+}
+async function poll(){
+  if(pushing||dirty||$("#dlg").open)return;
+  try{const r=await fetch("/api/board?since="+rev);const j=await r.json();if(!j.unchanged&&j.rev!==rev)adopt(j);syncState("● synced")}catch(e){syncState("○ offline")}
+}
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const today=()=>new Date().toLocaleDateString("en-CA");
+function toast(t){const d=document.createElement("div");d.className="toast";d.textContent=t;document.body.append(d);setTimeout(()=>d.remove(),1800)}
+function catColor(c){if(!c)return PASTEL[0];let h=0;for(const ch of c)h=(h*31+ch.charCodeAt(0))>>>0;return PASTEL[h%PASTEL.length]}
+function ask(msg,def,cb){const d=$("#dlg");d.innerHTML=`<label>${esc(msg)}</label><input id="aqv" value="${esc(def||"")}"><div class="spread"><span></span><span><button id="aqn">Cancel</button> <button class="pri" id="aqy" data-enter>OK</button></span></div>`;d.querySelector("#aqn").onclick=()=>dismiss();d.querySelector("#aqy").onclick=()=>{const v=d.querySelector("#aqv").value;d.close();cb(v)};if(!d.open)d.showModal()}
+function sure(msg,cb){const d=$("#dlg");d.innerHTML=`<p>${esc(msg)}</p><div class="spread"><span></span><span><button id="sn">Cancel</button> <button class="pri" id="sy">Yes</button></span></div>`;d.querySelector("#sn").onclick=()=>dismiss();d.querySelector("#sy").onclick=()=>{d.close();cb()};if(!d.open)d.showModal()}
+function find(id){for(const p of S.projects){const i=p.tickets.findIndex(t=>t.id===id);if(i>=0)return{p,i,t:p.tickets[i]}}}
+const catchall=()=>S.projects.find(p=>p.catchall);
+const busy=new Set();   // ticket ids with an LLM call in flight (runtime only)
+let cur=null;           // open ticket dialog: {id,tab,draft,draw}
+let selMode=false;      // "Select for work": clicks pick tickets (t.sel, synced so the MCP get_selected tool sees them)
+
+function render(){
+  const sel=$("#ideaproj"),keep=sel.value||catchall().id;
+  sel.innerHTML=S.projects.map(p=>`<option value="${p.id}" ${p.id===keep?"selected":""}>${esc(p.name)}</option>`).join("");
+  $("#ideain").placeholder=S.chat?"💡 Drop an idea or task — start a planning chat about it":"Add a task or idea";$("#ideago").textContent=S.chat?"Plan it":"Add";
+  const nsel=S.projects.reduce((n,p)=>n+p.tickets.filter(t=>t.sel).length,0),sb=$("#selbtn");
+  sb.textContent=selMode?`✓ Done selecting (${nsel})`:"☑ Select for work"+(nsel?` (${nsel})`:"");sb.classList.toggle("on",selMode);
+  $("#selclr").hidden=!(selMode&&nsel);document.body.classList.toggle("selecting",selMode);
+  const ab=$("#agentbtn");ab.textContent="Agent write: "+(S.agent?"on":"off");ab.classList.toggle("on",S.agent);
+  const b=$("#board");const sx=b.scrollLeft;b.innerHTML="";
+  S.projects.forEach(p=>{
+    const el=document.createElement("section");el.className="col";el.dataset.id=p.id;
+    const open=p.tickets.filter(t=>!t.done).sort((a,b)=>(a.due||"9999").localeCompare(b.due||"9999")),dn=p.tickets.filter(t=>t.done);
+    el.innerHTML=`<div class="colh"><div class="t"><span>${esc(p.name)} <small style="color:var(--mut)">${open.length}</small></span><button data-edit="${p.id}">⋯</button></div>${p.desc?`<div class="d">${esc(p.desc)}</div>`:""}</div><div class="cards"></div><div class="addrow"><button data-add="${p.id}">+ Ticket</button><button data-add="${p.id}" data-simple="1" title="A note with only a description">+ Simple</button></div>`;
+    el.querySelector(".colh").onclick=e=>{if(!selMode||e.target.closest("[data-edit]"))return;  // select mode: the header (de)selects all open tickets
+      const all=open.length&&open.every(t=>t.sel);open.forEach(t=>t.sel=!all);save();render()};
+    const cards=el.querySelector(".cards");
+    const groups=new Map();
+    const simp=open.filter(t=>t.kind==="simple");
+    open.filter(t=>t.kind!=="simple").forEach(t=>{const k=t.category||"";if(!groups.has(k))groups.set(k,[]);groups.get(k).push(t)});
+    [...groups.entries()].sort((a,b)=>a[0]?b[0]?a[0].localeCompare(b[0]):-1:1).forEach(([k,ts])=>{
+      if(k&&ts.length>1){const g=document.createElement("div");g.className="grp";g.textContent=k+" · "+ts.length;cards.append(g)}
+      ts.forEach(t=>cards.append(noteEl(t)));
+    });
+    if(simp.length){const g=document.createElement("div");g.className="grp";g.textContent="Simple · "+simp.length;cards.append(g);simp.forEach(t=>cards.append(noteEl(t)))}
+    if(dn.length){const g=document.createElement("div");g.className="grp";g.textContent="Done · "+dn.length;cards.append(g);dn.forEach(t=>cards.append(noteEl(t)))}
+    el.addEventListener("dragover",e=>{e.preventDefault();el.classList.add("over")});
+    el.addEventListener("dragleave",()=>el.classList.remove("over"));
+    el.addEventListener("drop",e=>{e.preventDefault();el.classList.remove("over");const id=e.dataTransfer.getData("text/plain");if(id)move(id,p.id,"user")});
+    b.append(el);
+  });
+  const nc=document.createElement("button");nc.className="newcol";nc.textContent="+ Project";nc.onclick=()=>ask("Project name","",n=>{if(!n.trim())return;S.projects.push({id:uid(),name:n.trim(),desc:"",tickets:[]});save();render()});
+  b.append(nc);b.scrollLeft=sx;
+}
+function noteEl(t){
+  const n=document.createElement("div");const late=!t.done&&t.due&&t.due<today();
+  n.className="note"+(t.sel?" picked":"")+(t.kind==="simple"?" simple":"")+(t.glow?" glow":"")+(t.done?" done":"")+(late?" late":"");n.draggable=true;
+  if(t.kind!=="simple")n.style.background=catColor(t.category);
+  const done=t.criteria.filter(c=>c.done).length,tot=t.criteria.length;
+  const due=t.due?`<small class="due">${late?"⚠ ":"📅 "}${esc(new Date(t.due+"T00:00").toLocaleDateString(undefined,{month:"short",day:"numeric"}))}</small>`:"";
+  if(t.kind==="simple")n.innerHTML=`<span>${esc(t.desc||t.title)}</span>${t.chat.length?`<small>💬 ${t.chat.length}</small>`:""}`;
+  else n.innerHTML=`${busy.has(t.id)?'<span class="tag">⏳ Thinking…</span>':""}<b>${esc(t.title)}</b>${t.category?`<small>${esc(t.category)}</small>`:""}${due}${tot?`<small>☑ ${done}/${tot}</small>`:""}${t.artifacts.length?`<small>📎 ${t.artifacts.length}</small>`:""}${t.chat.length?`<small>💬 ${t.chat.length}</small>`:""}${tot?`<div class="bar"><i style="width:${done/tot*100}%"></i></div>`:""}`;
+  n.addEventListener("dragstart",e=>e.dataTransfer.setData("text/plain",t.id));
+  n.onclick=()=>{if(selMode){t.sel=!t.sel;save();render();return}t.glow=false;save();openTicket(t.id)};
+  return n;
+}
+function move(id,toPid,who){
+  const f=find(id);if(!f)return false;
+  const dest=S.projects.find(p=>p.id===toPid);if(!dest||dest===f.p)return false;
+  f.p.tickets.splice(f.i,1);dest.tickets.push(f.t);if(who==="agent")f.t.glow=true;save();render();return true;
+}
+
+/* ---- Ticket dialog: Details tab + Chat tab. Form edits write straight through to the ticket. ---- */
+function openTicket(id,tab){
+  const f0=find(id);if(!f0)return;const t=f0.t;const d=$("#dlg");
+  const C=cur={id,tab:tab||(S.chat&&t.chat.length?"chat":"details"),draft:""};
+  const sync=()=>{if(t.kind==="simple"){const q=d.querySelector("#s_d");if(q){t.desc=q.value;t.title=firstLine(q.value);save()}return}
+    if(C.tab!=="details")return;const q=s=>d.querySelector(s);if(!q("#f_t"))return;
+    t.title=q("#f_t").value;t.category=q("#f_c").value.trim();t.due=q("#f_due").value;t.desc=q("#f_d").value;
+    t.criteria=[...d.querySelectorAll("#crit .row")].map(r=>({text:r.querySelector("[data-ct]").value,done:r.querySelector("[data-ck]").checked}));save()};
+  const tabs=()=>`<div class="tabs"><button data-tab="details" class="${C.tab==="details"?"sel":""}">Details</button>${(S.chat||t.chat.length)?`<button data-tab="chat" class="${C.tab==="chat"?"sel":""}">${S.chat?"💬 Chat":"📝 Log"}${t.chat.length?" ("+t.chat.length+")":""}</button>`:""}</div>`;
+  C.draw=()=>{
+    const f=find(id);if(!f)return;
+    if(t.kind==="simple"){
+      d.innerHTML=`<label>Task</label><textarea id="s_d" style="min-height:140px" placeholder="What needs doing?  (Ctrl+Enter to save)">${esc(t.desc)}</textarea>
+      <label>Project</label><select id="f_m">${S.projects.map(p=>`<option value="${p.id}" ${p.id===f.p.id?"selected":""}>${esc(p.name)}</option>`).join("")}</select>
+      <div class="row" style="margin-top:12px"><input type="checkbox" id="f_done" ${t.done?"checked":""}><label style="margin:0;font-size:14px;color:var(--ink)" for="f_done">Done</label></div>
+      <div class="spread"><span><button id="del">Delete</button> <button id="expand" title="Add category, due date, steps and artifacts">Expand to full ticket</button></span><button class="pri" id="cancel">Close</button></div>`;
+      const sd=d.querySelector("#s_d");sd.onkeydown=e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();d.close()}};if(!t.desc)sd.focus();
+      d.querySelector("#f_m").onchange=e=>{move(id,e.target.value,"user");C.draw()};
+      d.querySelector("#f_done").onchange=e=>{t.done=e.target.checked;save();render()};
+      d.querySelector("#expand").onclick=()=>{t.kind="full";save();render();C.draw()};
+      d.querySelector("#del").onclick=()=>sure("Delete this task?",()=>{const g=find(id);if(g)g.p.tickets.splice(g.i,1);cur=null;save();render()});
+    }else if(C.tab==="chat"){
+      d.innerHTML=`${tabs()}<b>${esc(t.title)}</b><div class="msgs" id="msgs">${t.chat.map(m=>`<div class="m ${m.role}">${esc(m.text)}</div>`).join("")||(S.chat?'<small style="color:var(--mut)">Describe what you want to get done. The planner will ask questions and keep the ticket\'s details up to date as you talk.</small>':"")}${busy.has(id)?'<div class="m assistant">⏳ Thinking…</div>':""}</div>
+      ${S.chat?`<div class="send"><textarea id="cin" placeholder="Message… (Ctrl+Enter to send)">${esc(C.draft)}</textarea><button class="pri" id="csend" ${busy.has(id)?"disabled":""}>Send</button></div>`:""}
+      <div class="spread"><span>${t.chat.length&&!busy.has(id)?(C.confirmClear?`<small>Clear all ${t.chat.length} messages?</small> <button id="cclrY">Yes, clear</button> <button id="cclrN">No</button>`:'<button id="cclr">Clear chat</button>'):""}</span><button id="cancel">Close</button></div>`;
+      const cc=d.querySelector("#cclr");if(cc)cc.onclick=()=>{C.confirmClear=true;C.draw()};
+      const cn=d.querySelector("#cclrN");if(cn)cn.onclick=()=>{C.confirmClear=false;C.draw()};
+      const cy=d.querySelector("#cclrY");if(cy)cy.onclick=()=>{t.chat=[];C.confirmClear=false;save();if(!S.chat)C.tab="details";C.draw();render()};
+      const ms=d.querySelector("#msgs");ms.scrollTop=ms.scrollHeight;
+      const ci=d.querySelector("#cin");if(ci){ci.oninput=()=>{C.draft=ci.value};
+      const go=()=>{const v=ci.value.trim();if(!v||busy.has(id))return;t.chat.push({role:"user",text:v});C.draft="";save();turn(t)};
+      ci.onkeydown=e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();go()}};
+      d.querySelector("#csend").onclick=go}
+    }else{
+      d.innerHTML=`${tabs()}<label>Title</label><input id="f_t" value="${esc(t.title)}">
+      <div class="row"><div style="flex:1"><label>Category</label><input id="f_c" value="${esc(t.category)}" list="cats"></div><div style="flex:1"><label>Due</label><input id="f_due" type="date" value="${esc(t.due)}"></div></div>
+      <datalist id="cats">${[...new Set(f.p.tickets.map(x=>x.category).filter(Boolean))].map(c=>`<option value="${esc(c)}">`).join("")}</datalist>
+      <label>Description</label><textarea id="f_d">${esc(t.desc)}</textarea>
+      <label>Criteria / steps</label><div id="crit">${t.criteria.map((c,i)=>`<div class="row ${c.done?"done":""}"><input type="checkbox" data-ck="${i}" ${c.done?"checked":""}><input type="text" data-ct="${i}" value="${esc(c.text)}"><button data-cx="${i}">✕</button></div>`).join("")}</div>
+      <button id="addc">+ Item</button>
+      <label>Artifacts (notes, specs, drafts as text/Markdown)</label>
+      ${t.artifacts.map((a,i)=>`<div class="row"><button data-av="${i}" style="flex:1;text-align:left">📄 ${esc(a.name)}</button><button data-ax="${i}">✕</button></div>`).join("")}
+      <button id="adda">+ Artifact</button>
+      <label>Project</label><select id="f_m">${S.projects.map(p=>`<option value="${p.id}" ${p.id===f.p.id?"selected":""}>${esc(p.name)}</option>`).join("")}</select>
+      <div class="row" style="margin-top:12px"><input type="checkbox" id="f_done" ${t.done?"checked":""}><label style="margin:0;font-size:14px;color:var(--ink)" for="f_done">Done</label></div>
+      <div class="spread"><button id="del">Delete</button><button class="pri" id="cancel">Close</button></div>`;
+      d.querySelector("#addc").onclick=()=>{sync();t.criteria.push({text:"",done:false});save();C.draw()};
+      d.querySelectorAll("[data-cx]").forEach(b=>b.onclick=()=>{sync();t.criteria.splice(+b.dataset.cx,1);save();C.draw()});
+      d.querySelectorAll("[data-ck]").forEach(b=>b.onchange=()=>{sync();C.draw()});
+      d.querySelector("#adda").onclick=()=>artEdit(t,-1,C.draw);
+      d.querySelectorAll("[data-av]").forEach(b=>b.onclick=()=>artEdit(t,+b.dataset.av,C.draw));
+      d.querySelectorAll("[data-ax]").forEach(b=>b.onclick=()=>{t.artifacts.splice(+b.dataset.ax,1);save();C.draw()});
+      d.querySelector("#f_m").onchange=e=>{move(id,e.target.value,"user");C.draw()};
+      d.querySelector("#f_done").onchange=e=>{t.done=e.target.checked;save();render()};
+      d.querySelector("#del").onclick=()=>sure("Delete this ticket?",()=>{const g=find(id);if(g)g.p.tickets.splice(g.i,1);cur=null;save();render()});
+    }
+    d.querySelectorAll("input,textarea,select").forEach(e=>e.dataset.live=1);
+    d.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>{sync();C.tab=b.dataset.tab;C.draw()});
+    d.querySelector("#cancel").onclick=()=>dismiss();
+  };
+  d.oninput=sync;
+  C.draw();d.showModal();
+}
+/* Enter in a single-line field (or Ctrl/Cmd+Enter in a textarea) clicks the dialog's [data-enter] button. */
+$("#dlg").addEventListener("keydown",e=>{
+  if(e.key!=="Enter"||e.isComposing)return;
+  const b=$("#dlg").querySelector("[data-enter]");if(!b||b.disabled)return;
+  const el=e.target,tag=el.tagName;
+  if(tag==="TEXTAREA"){if(!(e.ctrlKey||e.metaKey))return}
+  else if(tag!=="INPUT"||el.type==="checkbox"||el.type==="file"||el.id==="aq")return;
+  e.preventDefault();b.click();
+});
+function refreshDlg(id){if(cur&&cur.id===id&&$("#dlg").open)cur.draw()}
+$("#dlg").addEventListener("close",()=>{if(cur){const f=find(cur.id);if(f){const t=f.t;if(t.kind==="simple"&&!t.desc.trim())f.p.tickets.splice(f.i,1);else if(!t.title.trim())t.title="Untitled"}cur=null;save();render()}});
+
+/* Closing without saving: clicking the backdrop, Esc, the browser's Back button, or Cancel/Back. If the dialog's fields changed since it
+  was drawn (or a chat message is typed but not sent), ask first in #cfm. Fields marked data-live save as you type and never count. */
+let snap=null,pushed=false,skipPop=false;
+const fields=()=>JSON.stringify([...$("#dlg").querySelectorAll("input,textarea,select")].filter(e=>!e.dataset.live&&e.id!=="aq"&&e.type!=="file"&&!e.readOnly).map(e=>e.type==="checkbox"?e.checked:e.value));
+function unsaved(){const ci=$("#dlg").querySelector("#cin");return (snap!==null&&fields()!==snap)||!!(ci&&ci.value.trim())}
+function dismiss(then){const go=()=>then?then():$("#dlg").close();if(!unsaved())return go();
+  const c=$("#cfm");c.querySelector("#cfmy").onclick=()=>{c.close();go()};if(!c.open)c.showModal()}
+$("#cfmk").onclick=()=>$("#cfm").close();
+$("#cfm").addEventListener("click",e=>{if(e.target===e.currentTarget&&outside(e))$("#cfm").close()});
+function outside(e){const r=e.currentTarget.getBoundingClientRect();return e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom}
+let downOut=false;
+$("#dlg").addEventListener("pointerdown",e=>{downOut=e.target===e.currentTarget&&outside(e)});
+$("#dlg").addEventListener("click",e=>{if(downOut&&e.target===e.currentTarget&&outside(e))dismiss();downOut=false});
+$("#dlg").addEventListener("cancel",e=>{e.preventDefault();dismiss()});
+// new content: remember its fields; opening adds a history entry so Back closes the dialog, closing removes it
+new MutationObserver(()=>{const d=$("#dlg");snap=d.open?fields():null;
+  if(d.open&&!pushed){history.pushState({dlg:1},"");pushed=true}
+  else if(!d.open&&pushed){pushed=false;skipPop=true;history.back()}
+}).observe($("#dlg"),{childList:true,attributes:true,attributeFilter:["open"]});
+addEventListener("popstate",()=>{if(skipPop){skipPop=false;return}
+  const d=$("#dlg");if(!pushed||!d.open)return;pushed=false;
+  if(unsaved()){history.pushState({dlg:1},"");pushed=true;dismiss()}else d.close()});
+
+function artEdit(t,i,back){
+  const d=$("#dlg");const a=i>=0?t.artifacts[i]:{name:"notes.md",text:""};
+  d.innerHTML=`<label>File name</label><input id="an" value="${esc(a.name)}"><label>Content</label><textarea id="at" style="min-height:240px">${esc(a.text)}</textarea><input id="aq" placeholder="Search in content…" style="margin-top:8px"><pre class="md" id="ap" hidden></pre><div class="spread"><button id="ab">Back</button><button class="pri" id="as" data-enter>Save artifact</button></div>`;
+  d.querySelector("#aq").oninput=e=>{e.stopPropagation();const q=e.target.value.toLowerCase(),tx=d.querySelector("#at").value,pr=d.querySelector("#ap");if(!q){pr.hidden=true;return}
+    pr.hidden=false;pr.textContent=tx.split("\n").map((l,n)=>l.toLowerCase().includes(q)?(n+1)+": "+l:null).filter(Boolean).join("\n")||"No matches"};
+  d.querySelector("#ab").onclick=()=>dismiss(back);
+  d.querySelector("#as").onclick=()=>{const o={name:d.querySelector("#an").value||"file.md",text:d.querySelector("#at").value};if(i>=0)t.artifacts[i]=o;else t.artifacts.push(o);save();back()};
+}
+
+/* ---- Header / project columns ---- */
+$("#selbtn").onclick=()=>{selMode=!selMode;render()};
+$("#selclr").onclick=()=>{S.projects.forEach(p=>p.tickets.forEach(t=>t.sel=false));save();render()};
+$("#agentbtn").onclick=()=>{S.agent=!S.agent;save();render();toast("Agent write "+(S.agent?"enabled":"disabled"))};
+$("#files").onclick=()=>{const d=$("#dlg");const rows=S.projects.flatMap(p=>p.tickets.flatMap(t=>t.artifacts.map(a=>({p,t,a}))));
+  d.innerHTML=`<b>Files</b><div style="margin:8px 0"><div class="row"><span style="flex:1">stickynotes.json</span></div>${rows.map(r=>`<div class="row"><span style="flex:1">${esc(r.p.name)}/${esc(r.a.name)} <small style="color:var(--mut)">· ${esc(r.t.title)}</small></span></div>`).join("")||'<small style="color:var(--mut)">No artifacts yet.</small>'}</div><div class="spread"><span></span><button class="pri" onclick="dlg.close()">Close</button></div>`;d.showModal()};
+$("#exp").onclick=()=>{const d=$("#dlg");d.innerHTML=`<label>Board JSON (stickynotes backup)</label><textarea id="ex" style="min-height:220px" readonly></textarea><div class="spread"><button id="cp">Copy</button><button class="pri" onclick="dlg.close()">Close</button></div>`;const ta=d.querySelector("#ex");ta.value=JSON.stringify(S,null,2);d.querySelector("#cp").onclick=async()=>{ta.select();try{await navigator.clipboard.writeText(ta.value);toast("Copied")}catch(e){document.execCommand&&document.execCommand("copy");toast("Selected - copy it")}};d.showModal()};
+$("#imp").onclick=()=>{const d=$("#dlg");d.innerHTML=`<label>Paste board JSON (current or older format), or choose a file</label><textarea id="im" style="min-height:200px"></textarea><input id="imf" type="file" accept=".json,application/json"><div class="spread"><button onclick="dismiss()">Cancel</button><button class="pri" id="imgo" data-enter>Import (replaces board)</button></div>`;
+  d.querySelector("#imf").onchange=async e=>{const f=e.target.files[0];if(f)d.querySelector("#im").value=await f.text()};
+  d.querySelector("#imgo").onclick=()=>{try{const j=JSON.parse(d.querySelector("#im").value);if(!j.projects||!j.projects.length)throw 0;S=norm(migrate(j));save();d.close();render();toast("Imported")}catch(_){toast("Not a valid board file")}};d.showModal()};
+document.addEventListener("click",e=>{const a=e.target.closest("[data-add]"),h=e.target.closest("[data-edit]");
+  if(a){const p=S.projects.find(c=>c.id===a.dataset.add);const t=a.dataset.simple?newTicket("New task",{kind:"simple"}):newTicket("New ticket");p.tickets.push(t);save();render();openTicket(t.id,"details")}
+  if(h){const p=S.projects.find(c=>c.id===h.dataset.edit);const d=$("#dlg");
+    d.innerHTML=`<label>Project name</label><input id="cn" value="${esc(p.name)}"><label>Description (context the planner sees)</label><textarea id="cd">${esc(p.desc)}</textarea><div class="spread">${p.catchall?"<span></span>":'<button id="cdel">Delete project</button>'}<span><button onclick="dismiss()">Cancel</button> <button class="pri" id="cok" data-enter>Save</button></span></div>`;
+    d.querySelector("#cok").onclick=()=>{p.name=d.querySelector("#cn").value.trim()||"Project";p.desc=d.querySelector("#cd").value;save();d.close();render()};
+    const del=d.querySelector("#cdel");if(del)del.onclick=()=>{const go=()=>{S.projects.splice(S.projects.indexOf(p),1);catchall().tickets.push(...p.tickets);save();render()};if(p.tickets.length)sure("Its tickets move to Catchall.",go);else{d.close();go()}};
+    d.showModal()}
+});
+
+/* ---- Planning chat ---- */
+const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
+// Local AI: when the server was started with --ai-upstream it proxies Ollama at /ai/; the page then plans with it instead of the Anthropic API.
+let AI=null,LAST=null;
+if(/^https?:$/.test(location.protocol))fetch("ai/config").then(r=>r.ok?r.json():null).then(j=>{AI=j}).catch(()=>{});
+const TICKET_SCHEMA={type:"object",properties:{reply:{type:"string"},ticket:{type:"object",properties:{title:{type:"string"},category:{type:"string"},due:{type:"string"},desc:{type:"string"},criteria:{type:"array",items:{type:"string"}},add_criteria:{type:"array",items:{type:"string"}},spec:{type:"string"}}}},required:["reply"]};
+const thinkOn=()=>{const v=lsGet("sn.think");return v==null?!!(AI&&AI.think):v==="1"};
+const aiModel=()=>lsGet("sn.model")||(AI&&AI.model)||"";
+async function llm(prompt,schema){
+  let sample=null;
+  try{sample=window.claude?await window.claude.use("sample"):null}catch(e){}
+  if(sample){const r=await sample(prompt,{cache:false});return r.text}
+  if(AI&&AI.enabled){
+    const model=aiModel();if(!model)throw new Error("NOMODEL");
+    const think=thinkOn(),t0=Date.now();
+    // Thinking off (the default) uses reasoning_effort "none", which is what switches Qwen3/Gemma reasoning off on Ollama's OpenAI endpoint.
+    const r=await fetch("ai/v1/chat/completions",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({model,stream:false,temperature:.3,...(think?{}:{reasoning_effort:"none"}),response_format:schema?{type:"json_schema",json_schema:{name:"reply",schema}}:{type:"json_object"},messages:[{role:"user",content:prompt+(think?"":"\n/no_think")}]})});
+    if(!r.ok)throw new Error("AI server answered "+r.status);
+    const j=await r.json(),m=j.choices[0].message;
+    LAST={model,think,s:(Date.now()-t0)/1000,tok:(j.usage||{}).completion_tokens||0,thought:!!(m.reasoning||m.reasoning_content)};
+    return String(m.content).replace(/<think>[\s\S]*?<\/think>/g,"").trim();
+  }
+  const key=lsGet("sn.key");if(!key)throw new Error("NOKEY");
+  const r=await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"content-type":"application/json","x-api-key":key,"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},body:JSON.stringify({model:"claude-sonnet-5-5",max_tokens:3000,messages:[{role:"user",content:prompt}]})});
+  if(!r.ok)throw new Error("API error "+r.status);
+  const j=await r.json();return j.content.map(c=>c.text||"").join("");
+}
+const stepText=x=>x&&typeof x==="object"?String(x.text||x.step||x.title||"").trim():String(x==null?"":x).trim();
+const specText=o=>Array.isArray(o)?o.map(x=>"- "+stepText(x)).join("\n"):Object.entries(o).map(([k,v])=>"## "+k+"\n"+(Array.isArray(v)?v.map(x=>"- "+stepText(x)).join("\n"):typeof v==="object"&&v?specText(v):String(v))).join("\n\n");
+function parseReply(t){const a=t.indexOf("{"),b=t.lastIndexOf("}");if(a>=0&&b>a){try{return JSON.parse(t.slice(a,b+1))}catch(e){}}return{reply:t.trim()}}
+async function turn(t){
+  if(!S.chat)return;
+  const f=find(t.id);if(!f)return;const p=f.p;
+  busy.add(t.id);render();refreshDlg(t.id);
+  const others=p.tickets.filter(x=>x!==t).map(x=>"- "+x.title+(x.done?" (done)":"")).join("\n")||"none";
+  const state={title:t.title,category:t.category,due:t.due,desc:t.desc,criteria:t.criteria,done:t.done};
+  const log=t.chat.slice(-20).map(m=>(m.role==="user"?"User: ":"Planner: ")+m.text).join("\n");
+  const prompt=`You are a planning partner inside a personal planning board. Each ticket is a piece of work the USER will do themselves or coordinate: errands, writing, research, events, studying, admin, projects, software, anything. Do not assume an AI agent will carry it out; plan steps a person can actually do.
+Today: ${today()}
+Project: ${p.name}${p.desc?" — "+p.desc:""}${p.catchall?" (catchall for small one-off things; keep plans light)":""}
+Other tickets in this project:
+${others}
+Current ticket (JSON): ${JSON.stringify(state)}
+Existing plan.md: ${(t.artifacts.find(a=>a.name==="plan.md")||{}).text||"none"}
+
+Conversation so far:
+${log}
+
+Reply with ONLY a JSON object: {"reply": string, "ticket": object (optional)}.
+"reply": your message to the user — concise and conversational; ask at most one or two clarifying questions, only if needed.
+"ticket": include ONLY the fields you are changing: "title" (short, imperative), "category" (one short lowercase word; reuse existing), "due" (YYYY-MM-DD, only if the user implied a date), "desc" (1-3 sentences: goal and scope), "criteria" (REPLACES the whole step list: the FULL list of 3-7 concrete steps or testable done-conditions, strings; existing steps are in the current ticket above), "add_criteria" (steps to APPEND to the existing list: use this, not "criteria", when the user asks to add a step; never repeat existing steps), "spec" (ONE Markdown string, not an object: Goal, Steps, Risks, Open questions).
+Only say in "reply" that you changed something if that change is in the "ticket" object.
+Be specific and keep the plan as small as the task allows.`;
+  try{
+    LAST=null;const o=parseReply(await llm(prompt,TICKET_SCHEMA));{const g=find(t.id);if(!g){busy.delete(t.id);render();return}t=g.t}const u=o.ticket||{};
+    const b0={title:t.title,category:t.category,due:t.due,desc:t.desc,steps:t.criteria.map(c=>c.text),plan:(t.artifacts.find(a=>a.name==="plan.md")||{}).text||""};
+    if(u.title)t.title=String(u.title).slice(0,120);
+    if(typeof u.category==="string")t.category=u.category.slice(0,30);
+    if(typeof u.due==="string"&&/^\d{4}-\d\d-\d\d$/.test(u.due))t.due=u.due;
+    if(typeof u.desc==="string")t.desc=u.desc;
+    if(Array.isArray(u.criteria)){const old=new Map(t.criteria.map(c=>[c.text,c.done]));t.criteria=u.criteria.map(stepText).filter(Boolean).map(x=>({text:x,done:!!old.get(x)}))}
+    if(Array.isArray(u.add_criteria)){const have=new Set(t.criteria.map(c=>c.text));for(const x of u.add_criteria){const tx=stepText(x);if(tx&&!have.has(tx)){t.criteria.push({text:tx,done:false});have.add(tx)}}}
+    if(u.spec&&typeof u.spec==="object")u.spec=specText(u.spec);
+    if(typeof u.spec==="string"&&u.spec){t.artifacts=t.artifacts.filter(a=>a.name!=="plan.md");t.artifacts.push({name:"plan.md",text:u.spec})}
+    const ch=[];for(const k of["title","category","due","desc"])if(t[k]!==b0[k])ch.push(k);
+    {const a=t.criteria.map(c=>c.text),added=a.filter(x=>!b0.steps.includes(x)).length,gone=b0.steps.filter(x=>!a.includes(x)).length;if(added)ch.push("+"+added+" step"+(added>1?"s":""));if(gone)ch.push("−"+gone+" step"+(gone>1?"s":""))}
+    if(((t.artifacts.find(a=>a.name==="plan.md")||{}).text||"")!==b0.plan)ch.push("plan.md");
+    t.chat.push({role:"assistant",text:String(o.reply||"Updated the ticket.")+(ch.length?"\n\n✎ Changed: "+ch.join(", "):"")+(LAST?"\n"+LAST.model+" · "+LAST.s.toFixed(1)+" s · "+LAST.tok+" tokens"+(LAST.think?" · thinking on":""):"")});
+    if(!(cur&&cur.id===t.id))t.glow=true;
+  }catch(e){
+    {const g=find(t.id);if(!g){busy.delete(t.id);render();return}t=g.t}
+    if(e.message==="NOMODEL"){t.chat.push({role:"error",text:"The local AI server has no model yet. Pull one in Ollama (for example qwen3:8b) or set a model name in ⚙ settings, then send again."});busy.delete(t.id);save();render();refreshDlg(t.id);return}
+    if(e.message==="NOKEY"){t.chat.push({role:"error",text:"Add an Anthropic API key in ⚙ settings, then send again."});busy.delete(t.id);cur=null;save();render();return settings()}
+    t.chat.push({role:"error",text:"Planning failed: "+e.message})
+  }
+  busy.delete(t.id);save();render();refreshDlg(t.id);
+}
+function settings(){const d=$("#dlg");d.innerHTML=`<b>Settings</b>
+  <div class="row" style="margin-top:12px"><input type="checkbox" id="sc" ${S.chat?"checked":""}><label style="margin:0;font-size:14px;color:var(--ink)" for="sc">Planning chat (experimental)</label></div>
+  <small style="color:var(--mut)">Lets an LLM draft and refine tickets in a per-ticket chat. Off by default: it needs an LLM (the local AI server below when this server has one, Claude inside claude.ai, or the API key). When off, "Add" just creates a ticket, and a "Log" tab still shows notes Claude leaves through the MCP server.</small>
+  ${AI&&AI.enabled?`<label>Local AI (Ollama through this server) — used first. Model name:</label><input id="am" value="${esc(lsGet("sn.model")||"")}" placeholder="${esc(AI.model||"no model installed yet")}"><div class="row" style="margin-top:8px"><input type="checkbox" id="at" ${thinkOn()?"checked":""}><label style="margin:0;font-size:14px;color:var(--ink)" for="at">Let the model think (slower, sometimes better plans)</label></div>${AI.ui?`<small><a href="${esc(AI.ui)}" target="_blank" rel="noopener" style="color:var(--mut)">Open the AI server's own web UI</a></small>`:""}`:""}
+  <label>Anthropic API key — only used by the planning chat outside Claude. Stored on this device only and sent only to api.anthropic.com.</label><input id="ak" type="password" value="${esc(lsGet("sn.key")||"")}" placeholder="sk-ant-…">
+  <div class="spread"><span></span><span><button onclick="dismiss()">Cancel</button> <button class="pri" id="aks" data-enter>Save</button></span></div>`;
+  d.querySelector("#aks").onclick=()=>{try{localStorage.setItem("sn.key",d.querySelector("#ak").value.trim());const m=d.querySelector("#am");if(m)localStorage.setItem("sn.model",m.value.trim());const at=d.querySelector("#at");if(at)localStorage.setItem("sn.think",at.checked?"1":"0")}catch(e){}S.chat=d.querySelector("#sc").checked;save();d.close();render();toast("Saved")};if(!d.open)d.showModal()}
+$("#gear").onclick=settings;
+$("#idea").onsubmit=e=>{e.preventDefault();const i=$("#ideain"),v=i.value.trim();if(!v)return;i.value="";
+  const p=S.projects.find(x=>x.id===$("#ideaproj").value)||catchall();
+  const t=S.chat?newTicket(v.slice(0,80),{desc:v.length>80?v:""}):newTicket(firstLine(v),{kind:"simple",desc:v});p.tickets.unshift(t);if(S.chat)t.chat.push({role:"user",text:v});save();render();turn(t)};
+(async()=>{try{const d=window.claude?await window.claude.use("dictation"):null;if(!d)return;const m=$("#mic");m.hidden=false;let base="";
+  d.onPartial(({text})=>{$("#ideain").value=(base+" "+text).trim()});d.onFinal(({text})=>{base=($("#ideain").value=(base+" "+text).trim())});
+  d.onState(({state})=>{m.textContent=state==="listening"?"⏹":"🎤"});
+  m.onclick=()=>{if(m.textContent==="⏹"){d.stop();return}base=$("#ideain").value;d.start().catch(()=>{})}}catch(e){}})();
+
+/* Agent API: same operations a REST/MCP agent would have; gated by the toggle. */
+window.stickynotes={
+  _w(){if(!S.agent)throw new Error("Agent write access is off");},
+  read:()=>JSON.parse(JSON.stringify(S.projects)),
+  addTicket(title,o={}){this._w();const p=(o.project&&S.projects.find(x=>x.name===o.project))||catchall();const t=newTicket(title,o);t.glow=true;p.tickets.push(t);save();render();return t.id},
+  moveTicket(id,projectIndex){this._w();const p=S.projects[projectIndex];if(!p)throw new Error("no such project");return move(id,p.id,"agent")},
+  check(id,i,v=true){this._w();const f=find(id);f.t.criteria[i].done=v;f.t.glow=true;save();render()},
+  setDone(id,v=true){this._w();const f=find(id);f.t.done=v;f.t.glow=true;save();render()},
+  attach(id,name,text){this._w();const f=find(id);f.t.artifacts.push({name,text});f.t.glow=true;save();render()}
+};
+render();
+(async()=>{ /* server mode: only when served over http(s) by server/server.py */
+  if(!/^https?:$/.test(location.protocol))return;
+  try{const r=await fetch("/api/board");if(!r.ok)return;const j=await r.json();
+    remote=true;rev=j.rev;
+    if(j.board){S=norm(j.board);store.set(JSON.stringify(S));render();syncState("● synced")}
+    else{save();syncState("● synced")}  // fresh server: push the local board up
+    setInterval(poll,3000)}catch(e){}
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,651 @@
+#!/usr/bin/env python3
+"""Sticky Notes server (stdlib only).
+
+One process, three jobs:
+  GET  /            the web page (../web/index.html)
+  GET/PUT /api/board  the board as JSON, shared by the page and the MCP tools (optimistic `rev` check)
+  POST /mcp         MCP server (Streamable HTTP, JSON responses) so Claude can read and edit the board
+  /ai/...           optional proxy to a local Ollama / OpenAI-compatible server (--ai-upstream), so the page and the apps
+                    need no CORS setup and the AI box stays behind this server's client/Host checks
+
+The board lives in one JSON file (default ~/.local/share/stickynotes/board.json, or --data / $STICKY_DATA).
+Binds to 127.0.0.1 only and rejects foreign Host/Origin headers (DNS-rebinding guard).
+"""
+import argparse, ipaddress, json, os, re, secrets, sys, threading, datetime, urllib.request, urllib.error
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from pathlib import Path
+from urllib.parse import urlparse, parse_qs
+
+PAGE = Path(__file__).resolve().parent.parent / "web" / "index.html"
+LATEST = "2025-06-18"
+SUPPORTED = {"2025-06-18", "2025-03-26", "2024-11-05"}
+DATE = re.compile(r"^\d{4}-\d\d-\d\d$")
+
+
+def uid():
+    return secrets.token_hex(4)
+
+
+def today():
+    return datetime.date.today().isoformat()
+
+
+def new_catchall():
+    return {"id": uid(), "name": "Catchall", "desc": "Small one-off things.", "catchall": True, "tickets": []}
+
+
+def norm(s):
+    if not isinstance(s, dict):
+        s = {}
+    s["v"] = 2
+    s["agent"] = bool(s.get("agent"))
+    s["chat"] = bool(s.get("chat"))
+    if not isinstance(s.get("projects"), list):
+        s["projects"] = []
+    if not any(p.get("catchall") for p in s["projects"]):
+        s["projects"].insert(0, new_catchall())
+    for p in s["projects"]:
+        p.setdefault("id", uid())
+        p["desc"] = p.get("desc") or ""
+        p["tickets"] = p.get("tickets") or []
+        for t in p["tickets"]:
+            t.setdefault("id", uid())
+            t["title"] = t.get("title") or "Untitled"
+            t["category"] = t.get("category") or ""
+            t["desc"] = t.get("desc") or ""
+            t["due"] = t.get("due") or ""
+            t["done"] = bool(t.get("done"))
+            t["criteria"] = t.get("criteria") or []
+            t["artifacts"] = t.get("artifacts") or []
+            t["chat"] = t.get("chat") or []
+            t["kind"] = "simple" if t.get("kind") == "simple" else "full"
+            t["sel"] = bool(t.get("sel"))
+    return s
+
+
+class Store:
+    """The board file plus an in-memory revision counter (bumped on every change, including external file edits)."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.lock = threading.RLock()
+        self.rev = 1
+        self.mtime = None
+        self.data = None  # None = no board yet (the page may push its local one)
+        self._load()
+
+    def _load(self):
+        try:
+            self.mtime = self.path.stat().st_mtime_ns
+            self.data = norm(json.loads(self.path.read_text()))
+        except FileNotFoundError:
+            self.mtime, self.data = None, None
+
+    def _refresh(self):
+        try:
+            m = self.path.stat().st_mtime_ns
+        except FileNotFoundError:
+            m = None
+        if m != self.mtime:
+            self._load()
+            self.rev += 1
+
+    def snapshot(self):
+        with self.lock:
+            self._refresh()
+            return self.rev, self.data
+
+    def put(self, board, rev):
+        with self.lock:
+            self._refresh()
+            if rev != self.rev:
+                return False
+            self._write(norm(board))
+            return True
+
+    def _write(self, data):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=1))
+        os.replace(tmp, self.path)
+        self.mtime = self.path.stat().st_mtime_ns
+        self.data = data
+        self.rev += 1
+
+    def edit(self, fn):
+        """Run fn(board) under the lock, then persist. Used by MCP tools."""
+        with self.lock:
+            self._refresh()
+            if self.data is None:
+                self.data = norm({})
+            out = fn(self.data)
+            self._write(self.data)
+            return out
+
+    def read(self, fn):
+        with self.lock:
+            self._refresh()
+            return fn(self.data if self.data is not None else norm({}))
+
+
+# ---------------------------------------------------------------- MCP tools
+
+class ToolError(Exception):
+    pass
+
+
+def find_ticket(b, tid):
+    for p in b["projects"]:
+        for t in p["tickets"]:
+            if t["id"] == tid:
+                return p, t
+    raise ToolError(f"No ticket with id '{tid}'. Use list_tickets to find ids.")
+
+
+def find_project(b, name):
+    if not name:
+        return next(p for p in b["projects"] if p.get("catchall"))
+    for p in b["projects"]:
+        if p["name"].lower() == name.lower():
+            return p
+    raise ToolError(f"No project named '{name}'. Projects: " + ", ".join(p["name"] for p in b["projects"]))
+
+
+def summary(p, t):
+    done = sum(1 for c in t["criteria"] if c.get("done"))
+    return {"id": t["id"], "kind": t["kind"], "project": p["name"], "title": t["title"], "category": t["category"], "due": t["due"],
+            "done": t["done"], "overdue": bool(t["due"] and not t["done"] and t["due"] < today()),
+            "steps": f"{done}/{len(t['criteria'])}", "artifacts": len(t["artifacts"]), "chat_messages": len(t["chat"]),
+            "selected": t["sel"]}
+
+
+def check_due(v):
+    if v != "" and not DATE.match(v):
+        raise ToolError("due must be YYYY-MM-DD, or an empty string to clear it")
+    return v
+
+
+def set_steps(t, steps):
+    old = {c["text"]: c.get("done", False) for c in t["criteria"]}
+    t["criteria"] = [{"text": str(x), "done": old.get(str(x), False)} for x in steps]
+
+
+def apply_fields(t, a):
+    if "title" in a and a["title"]:
+        t["title"] = str(a["title"])[:120]
+    if "category" in a:
+        t["category"] = str(a["category"])[:30]
+    if "due" in a:
+        t["due"] = check_due(str(a["due"]))
+    if "desc" in a:
+        t["desc"] = str(a["desc"])
+    if "steps" in a:
+        set_steps(t, a["steps"])
+    if "kind" in a:
+        t["kind"] = "simple" if a["kind"] == "simple" else "full"
+    if "done" in a:
+        t["done"] = bool(a["done"])
+    t["glow"] = True  # highlights the note in the page until opened
+
+
+def t_list_projects(st, a):
+    return st.read(lambda b: [{"name": p["name"], "description": p["desc"], "catchall": bool(p.get("catchall")),
+                               "open": sum(1 for t in p["tickets"] if not t["done"]),
+                               "done": sum(1 for t in p["tickets"] if t["done"])} for p in b["projects"]])
+
+
+def t_list_tickets(st, a):
+    status = a.get("status", "open")
+    q = (a.get("query") or "").lower()
+    before = a.get("due_before")
+
+    def go(b):
+        rows = []
+        for p in b["projects"]:
+            if a.get("project") and p["name"].lower() != a["project"].lower():
+                continue
+            for t in p["tickets"]:
+                if status == "open" and t["done"] or status == "done" and not t["done"]:
+                    continue
+                if "selected" in a and t["sel"] != bool(a["selected"]):
+                    continue
+                if a.get("kind") and t["kind"] != a["kind"]:
+                    continue
+                if before and not (t["due"] and t["due"] <= before):
+                    continue
+                if q and q not in (t["title"] + " " + t["desc"] + " " + t["category"]).lower():
+                    continue
+                rows.append(summary(p, t))
+        rows.sort(key=lambda r: (r["due"] or "9999", r["project"]))
+        return {"today": today(), "count": len(rows), "tickets": rows}
+    return st.read(go)
+
+
+def detail(p, t):
+    return {**summary(p, t), "description": t["desc"],
+            "steps": [{"index": i, "text": c["text"], "done": bool(c.get("done"))} for i, c in enumerate(t["criteria"])],
+            "artifacts": t["artifacts"], "chat": t["chat"][-30:]}
+
+
+def t_get_ticket(st, a):
+    def go(b):
+        p, t = find_ticket(b, a.get("id", ""))
+        return detail(p, t)
+    return st.read(go)
+
+
+def t_get_selected(st, a):
+    def go(b):
+        want = (a.get("project") or "").strip().casefold()
+        mine = lambda p: not want or want in (p["name"].casefold(), p["id"].casefold())
+        rows = [{**detail(p, t), "project_description": p["desc"]} for p in b["projects"] if mine(p) for t in p["tickets"] if t["sel"]]
+        # Selected tickets of other projects belong to those projects' own Claude (tmux windows, see scripts/claude-route); report, don't hand over.
+        other = {}
+        for p in b["projects"]:
+            if not mine(p):
+                n = sum(1 for t in p["tickets"] if t["sel"])
+                if n:
+                    other[p["name"]] = n
+        note = "" if rows else ("Nothing is selected for this project." if want and other else "Nothing is selected. Ask the user to press 'Select for work' on the board and pick tickets.")
+        how = {"work": WORK, "plan": PLAN}.get(a.get("purpose"))
+        return {"today": today(), "count": len(rows), **({"note": note} if note else {}), **({"instructions": how} if how and rows else {}),
+                **({"other_projects": [{"project": k, "selected": v} for k, v in other.items()],
+                    "other_projects_note": "These belong to the Claude of their own project. Leave them selected and don't work on them here; `~/projects/stickynotes/scripts/claude-route dispatch` hands them to the right window."} if other else {}),
+                "tickets": rows}
+    return st.read(go)
+
+
+def t_select(st, a):
+    def go(b):
+        if a.get("clear_all"):
+            n = 0
+            for p in b["projects"]:
+                for t in p["tickets"]:
+                    n += t["sel"]
+                    t["sel"] = False
+            return {"cleared": n}
+        on = bool(a.get("selected", True))
+        for i in a.get("ids") or []:
+            find_ticket(b, i)[1]["sel"] = on
+        return {"selected" if on else "unselected": a.get("ids") or []}
+    return st.edit(go)
+
+
+def t_add_ticket(st, a):
+    if not a.get("title"):
+        raise ToolError("title is required")
+
+    def go(b):
+        p = find_project(b, a.get("project"))
+        t = {"id": uid(), "kind": "full", "title": str(a["title"])[:120], "category": "", "desc": "", "due": "", "done": False,
+             "criteria": [], "artifacts": [], "chat": []}
+        apply_fields(t, a)
+        p["tickets"].append(t)
+        return {"created": t["id"], "project": p["name"]}
+    return st.edit(go)
+
+
+def t_update_ticket(st, a):
+    def go(b):
+        p, t = find_ticket(b, a.get("id", ""))
+        apply_fields(t, a)
+        return summary(p, t)
+    return st.edit(go)
+
+
+def t_check_step(st, a):
+    def go(b):
+        p, t = find_ticket(b, a.get("id", ""))
+        i = a.get("index")
+        if not isinstance(i, int) or not 0 <= i < len(t["criteria"]):
+            raise ToolError(f"index must be 0..{len(t['criteria']) - 1}")
+        t["criteria"][i]["done"] = bool(a.get("done", True))
+        t["glow"] = True
+        return summary(p, t)
+    return st.edit(go)
+
+
+def t_move_ticket(st, a):
+    def go(b):
+        p, t = find_ticket(b, a.get("id", ""))
+        dest = find_project(b, a.get("project"))
+        if dest is not p:
+            p["tickets"].remove(t)
+            dest["tickets"].append(t)
+        t["glow"] = True
+        return summary(dest, t)
+    return st.edit(go)
+
+
+def t_attach(st, a):
+    if not a.get("name") or "text" not in a:
+        raise ToolError("name and text are required")
+
+    def go(b):
+        p, t = find_ticket(b, a.get("id", ""))
+        t["artifacts"] = [x for x in t["artifacts"] if x["name"] != a["name"]]
+        t["artifacts"].append({"name": str(a["name"]), "text": str(a["text"])})
+        t["glow"] = True
+        return {"attached": a["name"], "ticket": t["id"]}
+    return st.edit(go)
+
+
+def t_log(st, a):
+    if not a.get("text"):
+        raise ToolError("text is required")
+
+    def go(b):
+        p, t = find_ticket(b, a.get("id", ""))
+        t["chat"].append({"role": "assistant", "text": str(a["text"])})
+        t["glow"] = True
+        return {"logged": True, "chat_messages": len(t["chat"])}
+    return st.edit(go)
+
+
+def t_add_project(st, a):
+    if not a.get("name"):
+        raise ToolError("name is required")
+
+    def go(b):
+        if any(p["name"].lower() == a["name"].lower() for p in b["projects"]):
+            raise ToolError("A project with that name already exists")
+        b["projects"].append({"id": uid(), "name": str(a["name"]), "desc": str(a.get("description", "")), "tickets": []})
+        return {"created": a["name"]}
+    return st.edit(go)
+
+
+STR = {"type": "string"}
+TICKET_FIELDS = dict(
+    title=STR, category={"type": "string", "description": "One short lowercase word; reuse existing ones."},
+    due={"type": "string", "description": "YYYY-MM-DD, or empty string to clear."},
+    desc={"type": "string", "description": "1-3 sentences: goal and scope."},
+    steps={"type": "array", "items": STR, "description": "FULL replacement list of steps / done-conditions. Done flags are kept for unchanged text."},
+    done={"type": "boolean"},
+    kind={"type": "string", "enum": ["full", "simple"], "description": "'simple' = a note with only a description (title is just its first line); 'full' adds category, due date, steps, artifacts. update_ticket kind=full expands a simple one."})
+ID = {"type": "string", "description": "Ticket id from list_tickets."}
+
+
+def schema(props, required=()):
+    return {"type": "object", "properties": props, "required": list(required)}
+
+
+TOOLS = {
+    "list_projects": (t_list_projects, "List projects (columns) with open/done counts. 'Catchall' holds small one-off tickets.", schema({})),
+    "list_tickets": (t_list_tickets, "List ticket summaries sorted by due date. Defaults to open tickets. Check 'overdue' and 'today' in the result.",
+                     schema({"project": STR, "status": {"type": "string", "enum": ["open", "done", "all"]},
+                             "due_before": {"type": "string", "description": "YYYY-MM-DD; only tickets due on or before this date."},
+                             "query": {"type": "string", "description": "Case-insensitive text match on title, description, category."},
+                             "kind": {"type": "string", "enum": ["full", "simple"]},
+                             "selected": {"type": "boolean", "description": "Only tickets that are (or aren't) selected for work."}})),
+    "get_ticket": (t_get_ticket, "Full ticket: description, numbered steps, artifacts (e.g. plan.md) and recent planning chat.", schema({"id": ID}, ["id"])),
+    "add_ticket": (t_add_ticket, "Create a ticket (use kind=simple for a quick description-only task). Goes to Catchall unless 'project' names an existing project.",
+                   schema({"project": STR, **TICKET_FIELDS}, ["title"])),
+    "update_ticket": (t_update_ticket, "Change any of: title, category, due, desc, steps (full list), done.", schema({"id": ID, **TICKET_FIELDS}, ["id"])),
+    "check_step": (t_check_step, "Tick or untick one step by index (see get_ticket).",
+                   schema({"id": ID, "index": {"type": "integer"}, "done": {"type": "boolean"}}, ["id", "index"])),
+    "move_ticket": (t_move_ticket, "Move a ticket to another project by name.", schema({"id": ID, "project": STR}, ["id", "project"])),
+    "attach_artifact": (t_attach, "Attach (or replace) a text/Markdown file on a ticket, e.g. 'plan.md' or a draft.",
+                        schema({"id": ID, "name": STR, "text": STR}, ["id", "name", "text"])),
+    "log_to_ticket": (t_log, "Append a message to the ticket's planning chat so the page keeps a record of what was decided.",
+                      schema({"id": ID, "text": STR}, ["id", "text"])),
+    "add_project": (t_add_project, "Create a new project column.", schema({"name": STR, "description": STR}, ["name"])),
+    "get_selected": (t_get_selected, "The tickets the user picked with 'Select for work' on the board, in full (steps, artifacts, project description). "
+                     "Call this first when the user says 'work on selected (from kanban / stickynotes)' (purpose=work) or 'plan selected' / 'plan stickynotes' (purpose=plan), "
+                     "then follow the returned instructions.", schema({"purpose": {"type": "string", "enum": ["work", "plan"]}, "project": {"type": "string", "description": "Only this project's selected tickets (name or id). Pass the project this session's folder belongs to: `claude-route whoami`."}})),
+    "select_tickets": (t_select, "Select or unselect tickets for work (selected defaults to true), or clear_all. Unselect a ticket once its work is finished.",
+                       schema({"ids": {"type": "array", "items": ID}, "selected": {"type": "boolean"}, "clear_all": {"type": "boolean"}})),
+}
+
+REVIEW = """Go over my sticky-notes board using the stickynotes tools.
+1. list_projects, then list_tickets (open). Note today's date and anything overdue or due soon.
+2. Give me a short triage: what to do first today and why, what is blocked or vague, and anything that belongs in a different project (Catchall is for small one-offs).
+3. For tickets with no steps or an unclear goal, open them with get_ticket and propose a plan; ask me before changing anything substantial.
+4. These are things I do myself (not an AI agent), so plan steps a person can act on. When we agree on changes, apply them with update_ticket / check_step / move_ticket / attach_artifact, and log_to_ticket a one-line note of what we decided.
+{focus}"""
+
+PROMPTS = {
+    "review_tasks": ("Triage the whole board and plan what to do next.", [{"name": "focus", "description": "Optional: a project name or theme to focus on.", "required": False}]),
+    "plan_ticket": ("Plan one ticket through conversation.", [{"name": "id", "description": "Ticket id", "required": True}]),
+    "work_on_selected": ("Do the work on the tickets selected for work on the board.", []),
+    "plan_selected": ("Plan the tickets selected for work on the board.", []),
+}
+
+WORK = """Work on the tickets I selected on my sticky-notes board.
+1. Find out which project this session owns: run `~/projects/stickynotes/scripts/claude-route whoami` (prints the board project for the current folder; empty = this folder isn't mapped). If it prints a project, call get_selected with purpose=work and project=<that name>: only that project's tickets are yours. Tickets of other projects belong to the Claude running in their own tmux window; the answer lists them under other_projects. Leave them alone and mention them in your report (the user can hand them over with `claude-route dispatch`). If nothing is printed, call get_selected without project. If nothing is selected, tell me and stop.
+2. Say in a few lines what you'll do, in what order. Work out the project's folder (the map: `claude-route map`; usually ~/projects/<name>) and follow its CLAUDE.md.
+3. Save tokens: hand small, self-contained subtasks (finding where something is used, running or fixing tests, mechanical edits across files, drafting docs or summaries, reading logs) to a Sonnet subagent: Agent tool with model "sonnet", giving it the exact task, the files and what to report back. Keep planning, design decisions, anything risky and the review of its output in this session. Check what it returns before relying on it, and note in log_to_ticket which subtasks went to Sonnet.
+4. Work through the tickets. As each step is done, check_step it. When a ticket is finished: update_ticket done=true, log_to_ticket a one-line summary of what changed, and select_tickets selected=false.
+5. A ticket that needs something only I can do (an account, hardware, a decision): log_to_ticket what's needed, leave it selected, and move on.
+6. Ask before anything risky or outward-facing (pushing, releasing, deleting, spending money), unless the project's own rules allow it.
+7. Finish with a short report per ticket: done, partly done, or blocked and why. Mention selected tickets that belong to other projects."""
+
+PLAN = """Plan the tickets I selected on my sticky-notes board; don't implement anything yet.
+1. Run `~/projects/stickynotes/scripts/claude-route whoami`; if it prints a project, call get_selected with purpose=plan and project=<that name> (other projects' tickets belong to their own Claude; see other_projects), else call get_selected without project. If nothing is selected, tell me and stop.
+2. For each ticket, read enough of its project (usually ~/projects/<name>, and its CLAUDE.md) to plan it properly. Batch any questions for me into one message.
+3. Then for each: update_ticket with a clear description and 3-8 concrete steps, attach_artifact a plan.md (Goal, Steps, Risks, Open questions), and log_to_ticket a one-line summary. Merge or split tickets only if I agree.
+4. Leave them selected, so I can say "work on selected" next. End with a short overview."""
+
+
+def get_prompt(name, args):
+    if name == "review_tasks":
+        f = args.get("focus")
+        return REVIEW.format(focus=f"Focus on: {f}" if f else "")
+    if name == "work_on_selected":
+        return WORK
+    if name == "plan_selected":
+        return PLAN
+    if name == "plan_ticket":
+        return (f"Plan ticket {args.get('id')} with me. get_ticket it, ask at most one or two clarifying questions, then "
+                "update_ticket with a title, category, due date (if implied), short description and 3-7 concrete steps, "
+                "attach_artifact a plan.md (Goal, Steps, Risks, Open questions), and log_to_ticket a summary. "
+                "It is work I do myself, not an AI agent.")
+    raise ToolError("Unknown prompt")
+
+
+def rpc(store, msg):
+    """Handle one JSON-RPC message. Returns a response dict or None for notifications."""
+    mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
+    if mid is None:
+        return None  # notification (e.g. notifications/initialized)
+
+    def ok(r):
+        return {"jsonrpc": "2.0", "id": mid, "result": r}
+
+    def err(code, text):
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": code, "message": text}}
+    if method == "initialize":
+        v = params.get("protocolVersion")
+        return ok({"protocolVersion": v if v in SUPPORTED else LATEST,
+                   "capabilities": {"tools": {"listChanged": False}, "prompts": {"listChanged": False}},
+                   "serverInfo": {"name": "stickynotes", "version": "1.0"},
+                   "instructions": "A personal planning board (also called the kanban or stickynotes): one column per project (plus Catchall), tickets with steps, due dates and artifacts. "
+                                   "Most tickets are work the user does themselves. Tickets the user marked with 'Select for work' are for you: "
+                                   "'work on selected (from kanban)' means get_selected with purpose=work, 'plan selected' or 'plan stickynotes' means get_selected with purpose=plan; then follow the instructions it returns."})
+    if method == "ping":
+        return ok({})
+    if method == "tools/list":
+        return ok({"tools": [{"name": n, "description": d, "inputSchema": s} for n, (_, d, s) in TOOLS.items()]})
+    if method == "tools/call":
+        name = params.get("name")
+        if name not in TOOLS:
+            return err(-32602, f"Unknown tool {name}")
+        try:
+            out = TOOLS[name][0](store, params.get("arguments") or {})
+            return ok({"content": [{"type": "text", "text": json.dumps(out, indent=1)}], "isError": False})
+        except ToolError as e:
+            return ok({"content": [{"type": "text", "text": str(e)}], "isError": True})
+        except Exception as e:  # keep the server alive; surface as a tool error
+            return ok({"content": [{"type": "text", "text": f"Internal error: {e}"}], "isError": True})
+    if method == "prompts/list":
+        return ok({"prompts": [{"name": n, "description": d, "arguments": a} for n, (d, a) in PROMPTS.items()]})
+    if method == "prompts/get":
+        try:
+            text = get_prompt(params.get("name"), params.get("arguments") or {})
+        except ToolError as e:
+            return err(-32602, str(e))
+        return ok({"messages": [{"role": "user", "content": {"type": "text", "text": text}}]})
+    return err(-32601, f"Method not found: {method}")
+
+
+# ---------------------------------------------------------------- HTTP
+
+# What the /ai proxy forwards: (method, path under the upstream). Anything else is a 404, so the page can't reach e.g. model deletion.
+AI_ROUTES = {("POST", "/v1/chat/completions"), ("GET", "/v1/models"), ("GET", "/api/tags"), ("GET", "/api/version")}
+
+
+def ai_default_model(ai):
+    """The configured model, else the first one the upstream has (empty string when it has none)."""
+    if ai.get("model"):
+        return ai["model"]
+    try:
+        with urllib.request.urlopen(ai["upstream"] + "/api/tags", timeout=5) as r:
+            models = json.load(r).get("models") or []
+        return models[0]["name"] if models else ""
+    except Exception:
+        return ""
+
+
+def make_handler(store, allowed_hosts, allowed_nets=(), ai=None):
+    class H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def send(self, code, body=b"", ctype="application/json"):
+            if isinstance(body, (dict, list)):
+                body = json.dumps(body).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def guard(self):
+            ip = ipaddress.ip_address(self.client_address[0].split("%")[0])
+            if not (ip.is_loopback or any(ip in n for n in allowed_nets)):
+                self.send(403, {"error": "source address not allowed"})
+                return False
+            host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]")
+            if host not in allowed_hosts:
+                self.send(403, {"error": "bad Host header"})
+                return False
+            origin = self.headers.get("Origin")
+            if origin and (urlparse(origin).hostname or "") not in allowed_hosts:
+                self.send(403, {"error": "bad Origin"})
+                return False
+            return True
+
+        def body(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            return self.rfile.read(n) if n else b""
+
+        def ai_proxy(self, path):
+            """/ai/config answers locally; the allowed AI routes are forwarded to the upstream and the answer passed back."""
+            if not ai:
+                return self.send(404, {"error": "no AI server configured"})
+            sub = path[3:]
+            if sub == "/config" and self.command == "GET":
+                return self.send(200, {"enabled": True, "model": ai_default_model(ai), "ui": ai.get("ui", ""), "think": bool(ai.get("think"))})
+            if (self.command, sub) not in AI_ROUTES:
+                return self.send(404, {"error": "not found"})
+            data = self.body() if self.command == "POST" else None
+            req = urllib.request.Request(ai["upstream"] + sub, data=data, method=self.command,
+                                         headers={"Content-Type": self.headers.get("Content-Type") or "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=300) as r:
+                    return self.send(r.status, r.read(), r.headers.get("Content-Type") or "application/json")
+            except urllib.error.HTTPError as e:
+                return self.send(e.code, e.read(), e.headers.get("Content-Type") or "application/json")
+            except Exception as e:
+                return self.send(502, {"error": "AI server unreachable: " + str(e)})
+
+        def do_GET(self):
+            if not self.guard():
+                return
+            u = urlparse(self.path)
+            if u.path in ("/", "/index.html"):
+                return self.send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
+            if u.path == "/api/board":
+                rev, data = store.snapshot()
+                since = parse_qs(u.query).get("since")
+                if since and since[0] == str(rev):
+                    return self.send(200, {"rev": rev, "unchanged": True})
+                return self.send(200, {"rev": rev, "board": data})
+            if u.path == "/mcp":
+                return self.send(405, {"error": "POST only"})
+            if u.path.startswith("/ai/"):
+                return self.ai_proxy(u.path)
+            self.send(404, {"error": "not found"})
+
+        def do_PUT(self):
+            if not self.guard():
+                return
+            if urlparse(self.path).path != "/api/board":
+                return self.send(404, {"error": "not found"})
+            try:
+                j = json.loads(self.body())
+                board, rev = j["board"], j["rev"]
+            except Exception:
+                return self.send(400, {"error": "expected {rev, board}"})
+            if store.put(board, rev):
+                return self.send(200, {"rev": store.snapshot()[0]})
+            rev, data = store.snapshot()
+            self.send(409, {"rev": rev, "board": data})
+
+        def do_POST(self):
+            if not self.guard():
+                return
+            if urlparse(self.path).path.startswith("/ai/"):
+                return self.ai_proxy(urlparse(self.path).path)
+            if urlparse(self.path).path != "/mcp":
+                return self.send(404, {"error": "not found"})
+            try:
+                msg = json.loads(self.body())
+            except Exception:
+                return self.send(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
+            if isinstance(msg, list):
+                out = [r for r in (rpc(store, m) for m in msg) if r]
+                return self.send(200, out) if out else self.send(202)
+            r = rpc(store, msg)
+            if r is None:
+                return self.send(202)
+            self.send(200, r)
+
+        def do_DELETE(self):  # session termination; we keep no sessions
+            self.send(405, {"error": "no sessions"})
+    return H
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--port", type=int, default=int(os.environ.get("STICKY_PORT", 8787)))
+    ap.add_argument("--data", default=os.environ.get("STICKY_DATA") or str(Path.home() / ".local/share/stickynotes/board.json"))
+    ap.add_argument("--host", default=os.environ.get("STICKY_HOST", "127.0.0.1"), help="bind address (keep 127.0.0.1 unless you add your own auth)")
+    env_list = lambda k: [x.strip() for x in os.environ.get(k, "").replace(",", " ").split() if x.strip()]
+    ap.add_argument("--allow-from", action="append", default=env_list("STICKY_ALLOW_FROM"), metavar="IP[/CIDR]",
+                    help="client address allowed to connect (repeatable). Loopback is always allowed; everything else is refused.")
+    ap.add_argument("--allow-host", action="append", default=env_list("STICKY_ALLOW_HOST"), help="extra Host header name to accept (e.g. via an SSH tunnel alias)")
+    ap.add_argument("--ai-upstream", default=os.environ.get("STICKY_AI_UPSTREAM", ""), metavar="URL",
+                    help="Ollama / OpenAI-compatible server to proxy under /ai/ (e.g. http://localhost:11434); empty = off")
+    ap.add_argument("--ai-ui", default=os.environ.get("STICKY_AI_UI", ""), metavar="URL", help="link shown in Settings to the AI server's own web UI (e.g. Open WebUI)")
+    ap.add_argument("--ai-think", action="store_true", default=os.environ.get("STICKY_AI_THINK", "") in ("1", "true", "yes"), help="default for the page: let the model think (a per-browser Settings choice overrides it)")
+    ap.add_argument("--ai-model", default=os.environ.get("STICKY_AI_MODEL", ""), help="default chat model name for the page (else the upstream's first model)")
+    a = ap.parse_args()
+    store = Store(a.data)
+    allowed = {"localhost", "127.0.0.1", "::1", *a.allow_host}
+    nets = [ipaddress.ip_network(x, strict=False) for x in a.allow_from]
+    if a.host not in ("127.0.0.1", "::1", "localhost") and not nets:
+        ap.error("--host is not loopback: pass --allow-from IP (e.g. --allow-from 172.25.212.232) to say who may connect")
+    srv = ThreadingHTTPServer((a.host, a.port), make_handler(store, allowed, nets, {"upstream": a.ai_upstream.rstrip("/"), "model": a.ai_model, "ui": a.ai_ui, "think": a.ai_think} if a.ai_upstream else None))
+    print(f"Sticky Notes: http://127.0.0.1:{a.port}/   MCP: http://127.0.0.1:{a.port}/mcp   data: {a.data}", file=sys.stderr, flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

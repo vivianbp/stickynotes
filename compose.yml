@@ -1,0 +1,18 @@
+# Sticky Notes board + MCP. Settings (publish address, allowed clients and host names) come from .env (git-ignored; see .env.example).
+# No auth: the server only answers loopback, the compose network and STICKY_ALLOW_FROM addresses, and only for allowed Host names.
+services:
+  stickynotes:
+    build: .
+    container_name: stickynotes
+    restart: unless-stopped
+    user: "${STICKY_UID:-1000}:${STICKY_GID:-100}"
+    env_file: .env
+    environment:
+      STICKY_HOST: 0.0.0.0
+    ports: ["${STICKY_PUBLISH:-127.0.0.1:8787}:8787"]
+    volumes: ["${HOME}/.local/share/stickynotes:/data"]
+    networks: [sticky]
+networks:
+  sticky:
+    ipam:
+      config: [{subnet: 172.31.87.0/24}]

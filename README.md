@@ -1,0 +1,60 @@
+# Sticky Notes
+
+A planning board for any kind of work: **one column per project** (plus a permanent Catchall), each holding tickets with steps, due dates and artifacts. It is one HTML page plus a small Python server that stores the board, syncs open pages, and exposes it to Claude over MCP.
+
+- `web/index.html` is the whole app: HTML, CSS and JS in one file, no build step, no dependencies. Open it directly (the board then lives in the browser only) or let the server serve it.
+- `server/server.py` is the whole backend (Python standard library only): the board at `/api/board`, an MCP endpoint at `/mcp`, and an optional proxy to a local Ollama at `/ai/`.
+- `Dockerfile` + `compose.yml` run it in Docker.
+
+Inspired by [Nitepone/agent-stickynotes](https://github.com/Nitepone/agent-stickynotes); this is an independent implementation with no shared code.
+
+## Run it
+
+    python3 server/server.py          # http://127.0.0.1:8787/  (board in ~/.local/share/stickynotes/board.json)
+
+or with Docker:
+
+    cp .env.example .env              # then edit it (see below)
+    mkdir -p ~/.local/share/stickynotes
+    docker compose up -d --build
+
+Then add it to Claude Code: `claude mcp add --transport http stickynotes http://127.0.0.1:8787/mcp`, and say "go over my tasks" or "work on selected (from kanban)".
+
+### Settings (`.env`, see `.env.example`)
+
+- `STICKY_PUBLISH`: where the host publishes the port. `127.0.0.1:8787` keeps it on this machine; `0.0.0.0:8787` opens it to your network.
+- `STICKY_ALLOW_FROM`: client addresses that may connect. Keep `172.31.87.0/24` (the compose network) and add your LAN, e.g. `192.168.1.0/24`.
+- `STICKY_ALLOW_HOST`: extra `Host` names to accept, e.g. `myserver,myserver.lan,192.168.1.10`.
+- `STICKY_UID` / `STICKY_GID`: the user the container runs as; match `id -u` and `id -g`.
+- `STICKY_AI_UPSTREAM`, `STICKY_AI_MODEL`, `STICKY_AI_THINK`, `STICKY_AI_UI`: optional local-AI planning chat through an Ollama server.
+
+**There is no login.** The server only answers loopback, the compose network and the addresses in `STICKY_ALLOW_FROM`, and only for allowed `Host` names. Do not put it on the open internet without something in front of it that does authentication.
+
+## Keep it up to date
+
+On the other machine, clone the repo and start it once as above. Then `scripts/update.sh` does the updating: it fetches `origin`, and only if there is something new it fast-forwards the clone and runs `docker compose up -d --build`. It does nothing when already current, and refuses to run over local commits. Your board and `.env` are not in the repo, so updates never touch them.
+
+Run it every 5 minutes with a systemd user timer:
+
+    mkdir -p ~/.config/systemd/user
+    cp deploy/stickynotes-update.{service,timer} ~/.config/systemd/user/
+    # edit ExecStart in the .service if the clone is not at ~/stickynotes
+    systemctl --user daemon-reload
+    systemctl --user enable --now stickynotes-update.timer
+    loginctl enable-linger "$USER"          # keep the timer running when you are logged out
+
+Or with cron: `*/5 * * * * /path/to/stickynotes/scripts/update.sh >> ~/stickynotes-update.log 2>&1`.
+
+For a private repo the clone needs read access (a deploy key or credential helper); for a public one `git clone https://…` is enough. Check what happened with `journalctl --user -u stickynotes-update`.
+
+## Tickets
+
+Two kinds: full tickets (category, due date, steps, artifacts) and simple ones (just a description). The top bar adds a simple task to the chosen project; each column has "+ Ticket" and "+ Simple". Enter accepts dialogs; Ctrl+Enter accepts from multi-line boxes. "Select for work" marks tickets for Claude to pick up.
+
+## Planning chat (optional, off by default)
+
+Turn it on in ⚙ settings. It uses, in order: Claude when the page is hosted inside Claude, the local model behind `/ai/` if `STICKY_AI_UPSTREAM` is set, or an Anthropic API key you paste into ⚙ (stored in the browser only, sent only to api.anthropic.com).
+
+## Data
+
+The server keeps the board in one JSON file (`~/.local/share/stickynotes/board.json`, or `$STICKY_DATA`). Opened from `file://`, the board is stored in the browser instead. Export / Import in the page backs up or moves a board.

@@ -1,0 +1,7 @@
+[Unit]
+Description=Update stickynotes from git and rebuild if changed
+
+[Service]
+Type=oneshot
+# Adjust the path if you cloned somewhere else.
+ExecStart=%h/stickynotes/scripts/update.sh
