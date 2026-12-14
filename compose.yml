@@ -7,6 +7,7 @@ services:
     restart: unless-stopped
     user: "${STICKY_UID:-1000}:${STICKY_GID:-100}"
     env_file: .env
+    extra_hosts: ["host.docker.internal:host-gateway"]   # lets the container reach an Ollama running on this machine
     environment:
       STICKY_HOST: 0.0.0.0
     ports: ["${STICKY_PUBLISH:-127.0.0.1:8787}:8787"]

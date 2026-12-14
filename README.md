@@ -26,7 +26,7 @@ Then add it to Claude Code: `claude mcp add --transport http stickynotes http://
 - `STICKY_ALLOW_FROM`: client addresses that may connect. Keep `172.31.87.0/24` (the compose network) and add your LAN, e.g. `192.168.1.0/24`.
 - `STICKY_ALLOW_HOST`: extra `Host` names to accept, e.g. `myserver,myserver.lan,192.168.1.10`.
 - `STICKY_UID` / `STICKY_GID`: the user the container runs as; match `id -u` and `id -g`.
-- `STICKY_AI_UPSTREAM`, `STICKY_AI_MODEL`, `STICKY_AI_THINK`, `STICKY_AI_UI`: optional local-AI planning chat through an Ollama server.
+- `STICKY_AI_UPSTREAM`, `STICKY_AI_MODEL`, `STICKY_AI_THINK`, `STICKY_AI_UI`: optional local-AI planning chat through an Ollama server. The page only shows the local-AI option when `STICKY_AI_UPSTREAM` is set. For an Ollama on the same machine use `http://host.docker.internal:11434` (not `localhost`, which is the container itself) and start Ollama with `OLLAMA_HOST=0.0.0.0`; then `docker compose up -d` to recreate the container, `ollama pull <model>`, and tick "Planning chat" in ⚙.
 
 **There is no login.** The server only answers loopback, the compose network and the addresses in `STICKY_ALLOW_FROM`, and only for allowed `Host` names. Do not put it on the open internet without something in front of it that does authentication.
 
