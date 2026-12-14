@@ -47,6 +47,14 @@ Or with cron: `*/5 * * * * /path/to/stickynotes/scripts/update.sh >> ~/stickynot
 
 For a private repo the clone needs read access (a deploy key or credential helper); for a public one `git clone https://…` is enough. Check what happened with `journalctl --user -u stickynotes-update`.
 
+## Claude over MCP
+
+The MCP tools are `list_projects`, `list_tickets`, `get_ticket`, `add_ticket`, `update_ticket`, `check_step`, `move_ticket`, `attach_artifact`, `log_to_ticket`, `add_project`, `select_tickets` and `get_selected`. `get_selected` (with `purpose: work` or `plan`) returns the tickets marked with "Select for work" plus instructions for working on them; pass `project` to get only one project's tickets.
+
+### One Claude per project (optional, tmux)
+
+`scripts/claude-route` sends selected tickets to the Claude that owns their project, assuming one tmux window per project folder. Its map of board project to folder lives in `~/.config/stickynotes/claude-map.json` (`claude-route sync` creates entries; set each `dir`). Commands: `map`, `whoami [dir]`, `sync`, `ensure`, `send <ticket-id>`, `dispatch`; `--dry-run` shows what would be typed, and it won't type into a window that looks busy unless you add `--force`. It needs `tmux` and a window layout like the one the script's header describes; skip it if you only use one Claude.
+
 ## Tickets
 
 Two kinds: full tickets (category, due date, steps, artifacts) and simple ones (just a description). The top bar adds a simple task to the chosen project; each column has "+ Ticket" and "+ Simple". Enter accepts dialogs; Ctrl+Enter accepts from multi-line boxes. "Select for work" marks tickets for Claude to pick up.
