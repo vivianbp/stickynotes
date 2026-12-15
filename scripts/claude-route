@@ -8,6 +8,9 @@ each window tagged @ccdir). The mapping board-project -> folder is ~/.config/sti
   claude-route ensure [project ...]      start a Claude window for mapped projects that have none (`ccdd`, detached)
   claude-route send <ticket-id> [text]   tell the ticket's project Claude to work on it; text defaults to the standard work prompt
   claude-route dispatch                  one message per project that has selected tickets, to that project's Claude only
+  claude-route watch [--once]            run on the host: serve the board's ▶ buttons (types the work prompt into that project's window, starting
+                                         the window if needed) and, for projects new on the board, add them to the map and start their window.
+                                         --create-dirs also makes ~/projects/<slug> for a new project; --interval=N seconds (default 3)
 Options for send/dispatch: --dry-run (show, don't type), --start (start the window first if missing), --force (type even if the Claude looks busy).
 Env: STICKY_URL (default http://127.0.0.1:8787), CLAUDE_ROUTE_MAP, CC_SESSION (default from the map, else "claude").
 """
@@ -88,6 +91,77 @@ def start_window(folder):
     return r.returncode == 0, (r.stdout + r.stderr).strip()
 
 
+def slug(name):
+    return re.sub(r"[^a-z0-9]+", "-", unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()).strip("-")
+
+
+def sync_map(m, create_dirs=False):
+    """Add board projects missing from the map (folder ~/projects/<slug> if it exists, or is created). Returns [(name, folder-or-None)]."""
+    have = {norm(k) for k in m["projects"]}
+    added = []
+    for p in board()["projects"]:
+        if norm(p["name"]) in have:
+            continue
+        d = HOME / "projects" / slug(p["name"])
+        if create_dirs and slug(p["name"]) and not d.exists():
+            d.mkdir(parents=True)
+        m["projects"][p["name"]] = {"dir": str(d) if d.is_dir() else None, "also": []}
+        added.append((p["name"], d if d.is_dir() else None))
+    if added:
+        save_map(m)
+    return added
+
+
+def api(path, data=None):
+    req = urllib.request.Request(URL + path, method="POST" if data is not None else "GET",
+                                 data=None if data is None else json.dumps(data).encode(), headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.load(r)
+
+
+def log(msg):
+    print(time.strftime("%H:%M:%S"), msg, flush=True)
+
+
+def watch(opts):
+    """Serve the page's ▶ buttons and auto-create windows for new projects. The server (often in Docker) can't reach tmux, so it queues
+    requests at /api/execute and this loop, running on the host, delivers them. The typed prompt is built here, never taken from the page."""
+    create = "--create-dirs" in opts
+    every = next((float(o.split("=")[1]) for o in opts if o.startswith("--interval=")), 3.0)
+    last_sync, first = 0.0, {}
+    while True:
+        try:
+            m = load_map()
+            if time.time() - last_sync > 60 or any(r["status"] == "queued" and project_entry(m, r["name"])[1] is None
+                                                  for r in api("/api/execute")["requests"]):
+                last_sync = time.time()
+                for name, d in sync_map(m, create):
+                    if d and "--dry-run" not in opts:
+                        ok, msg = start_window(str(d))
+                        log(f"new project {name}: window for {d} " + ("started" if ok else "failed: " + msg))
+                    else:
+                        log(f"new project {name}: no folder yet (~/projects/{slug(name)}); set it in the map or run with --create-dirs")
+            for r in api("/api/execute?watch=1")["requests"]:
+                if r["status"] != "queued":
+                    continue
+                text = f"{WORK_TEXT}: {r['n']} selected ticket{'s' if r['n'] != 1 else ''} in {r['name']}"
+                res = deliver(m, r["name"], text, ["--start", *([] if "--dry-run" not in opts else ["--dry-run"])])
+                first.setdefault(r["id"], time.time())
+                if "sent to window" in res:
+                    api("/api/execute/ack", {"id": r["id"], "status": "sent", "msg": res}); log(res)
+                elif "looks busy" in res and time.time() - first[r["id"]] < 120:
+                    pass  # its Claude is mid-task: keep the request queued and try again, for up to 2 minutes
+                elif "would type" in res:
+                    log(res)
+                else:
+                    api("/api/execute/ack", {"id": r["id"], "status": "failed", "msg": res.partition(": ")[2] or res}); log(res)
+        except Exception as e:
+            log(f"error: {e}")
+        if "--once" in opts:
+            return
+        time.sleep(every)
+
+
 def deliver(m, project, text, opts):
     """Type [text] into the Claude window that owns [project]. Returns a one-line status."""
     key, entry = project_entry(m, project)
@@ -137,15 +211,10 @@ def main(argv):
             print(p)
         return 0 if p else 1
     elif cmd == "sync":
-        have = {norm(k) for k in m["projects"]}
-        for p in board()["projects"]:
-            if norm(p["name"]) in have:
-                continue
-            slug = re.sub(r"[^a-z0-9]+", "-", unicodedata.normalize("NFKD", p["name"]).encode("ascii", "ignore").decode().lower()).strip("-")
-            d = HOME / "projects" / slug
-            m["projects"][p["name"]] = {"dir": str(d) if d.is_dir() else None, "also": []}
-            print(f"added {p['name']}: {d if d.is_dir() else '(no folder ~/projects/' + slug + ' yet; set it in the map)'}")
-        save_map(m)
+        for name, d in sync_map(m, "--create-dirs" in opts):
+            print(f"added {name}: {d if d else '(no folder ~/projects/' + slug(name) + ' yet; set it in the map)'}")
+    elif cmd == "watch":
+        watch(opts)
     elif cmd == "ensure":
         wins = windows(m)
         for k, v in m["projects"].items():

@@ -55,7 +55,13 @@ The MCP tools are `list_projects`, `list_tickets`, `get_ticket`, `add_ticket`, `
 
 `scripts/claude-route` sends selected tickets to the Claude that owns their project, assuming one tmux window per project folder. Its map of board project to folder lives in `~/.config/stickynotes/claude-map.json` (`claude-route sync` creates entries; set each `dir`). Commands: `map`, `whoami [dir]`, `sync`, `ensure`, `send <ticket-id>`, `dispatch`; `--dry-run` shows what would be typed, and it won't type into a window that looks busy unless you add `--force`. It needs `tmux` and a window layout like the one the script's header describes; skip it if you only use one Claude.
 
+**The ▶ button.** Each project column has a ▶ "Work on selected" button (the web page and the Android app). The server often runs in Docker and can't reach your tmux, so the button only queues a request (`POST /api/execute`). `claude-route watch` runs on the host, polls the queue every few seconds, types the work prompt into that project's window (starting the window if it isn't running) and reports back, so the page shows "✓ Sent". Without it running the button says "no dispatcher is running". It also adds new board projects to the map and starts their window; `--create-dirs` additionally makes `~/projects/<name>`. A busy Claude (one showing "esc to interrupt") keeps the request queued for up to two minutes. Requests older than ten minutes expire. The prompt text is fixed in `claude-route`; the page can only name a project, but anyone who may reach the server can trigger it, so keep to the access rules above.
+
+Run it in a terminal (`scripts/claude-route watch`) or as a user service: `deploy/claude-route-watch.service` (set `PATH` for tmux, zsh and claude; `systemctl --user enable --now claude-route-watch`). The unit file has not been run under systemd yet.
+
 ## Tickets
+
+Every ticket has a **priority**: 0 hold, 1 low, 2 normal (the default), 3 high. Columns sort by priority, then due date. A ticket on hold is dimmed, is skipped by "select all", and is never handed to Claude: `get_selected` leaves it out and lists it under `held`. Over MCP, `add_ticket` and `update_ticket` take `priority` (0-3 or the words hold, low, normal, high).
 
 Two kinds: full tickets (category, due date, steps, artifacts) and simple ones (just a description). The top bar adds a simple task to the chosen project; each column has "+ Ticket" and "+ Simple". Enter accepts dialogs; Ctrl+Enter accepts from multi-line boxes. "Select for work" marks tickets for Claude to pick up.
 

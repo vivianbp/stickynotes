@@ -1,0 +1,14 @@
+[Unit]
+Description=Serve the stickynotes ▶ buttons: type each project's work prompt into its Claude (tmux window)
+
+[Service]
+# Needs tmux, zsh and claude on PATH; user services often don't have them, so set PATH for your machine, e.g.
+#   Environment=PATH=/usr/local/bin:/usr/bin:%h/.local/bin
+# Add --create-dirs to also make ~/projects/<name> for projects new on the board.
+ExecStart=%h/stickynotes/scripts/claude-route watch
+Environment=STICKY_URL=http://127.0.0.1:8787
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

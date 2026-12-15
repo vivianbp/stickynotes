@@ -4,6 +4,7 @@
 One process, three jobs:
   GET  /            the web page (../web/index.html)
   GET/PUT /api/board  the board as JSON, shared by the page and the MCP tools (optimistic `rev` check)
+  POST /api/execute  queue "work on this project" for `claude-route watch` on the host (GET lists requests; POST /api/execute/ack)
   POST /mcp         MCP server (Streamable HTTP, JSON responses) so Claude can read and edit the board
   /ai/...           optional proxy to a local Ollama / OpenAI-compatible server (--ai-upstream), so the page and the apps
                     need no CORS setup and the AI box stays behind this server's client/Host checks
@@ -11,7 +12,7 @@ One process, three jobs:
 The board lives in one JSON file (default ~/.local/share/stickynotes/board.json, or --data / $STICKY_DATA).
 Binds to 127.0.0.1 only and rejects foreign Host/Origin headers (DNS-rebinding guard).
 """
-import argparse, ipaddress, json, os, re, secrets, sys, threading, datetime, urllib.request, urllib.error
+import argparse, ipaddress, json, os, re, secrets, sys, threading, time, datetime, urllib.request, urllib.error
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
@@ -32,6 +33,14 @@ def today():
 
 def new_catchall():
     return {"id": uid(), "name": "Catchall", "desc": "Small one-off things.", "catchall": True, "tickets": []}
+
+
+PRI_NAMES = {0: "hold", 1: "low", 2: "normal", 3: "high"}
+
+
+def clamp_pri(v):
+    """Ticket priority: 0 = on hold (never worked on), 1 low, 2 normal (default), 3 high."""
+    return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 3 else 2
 
 
 def norm(s):
@@ -60,6 +69,7 @@ def norm(s):
             t["chat"] = t.get("chat") or []
             t["kind"] = "simple" if t.get("kind") == "simple" else "full"
             t["sel"] = bool(t.get("sel"))
+            t["pri"] = clamp_pri(t.get("pri"))
     return s
 
 
@@ -119,6 +129,7 @@ class Store:
             if self.data is None:
                 self.data = norm({})
             out = fn(self.data)
+            norm(self.data)  # tools may add tickets without every field (sel, pri); fill them so readers never hit a missing key
             self._write(self.data)
             return out
 
@@ -156,7 +167,7 @@ def summary(p, t):
     return {"id": t["id"], "kind": t["kind"], "project": p["name"], "title": t["title"], "category": t["category"], "due": t["due"],
             "done": t["done"], "overdue": bool(t["due"] and not t["done"] and t["due"] < today()),
             "steps": f"{done}/{len(t['criteria'])}", "artifacts": len(t["artifacts"]), "chat_messages": len(t["chat"]),
-            "selected": t["sel"]}
+            "selected": t["sel"], "priority": t["pri"], "priority_name": PRI_NAMES[t["pri"]]}
 
 
 def check_due(v):
@@ -185,6 +196,13 @@ def apply_fields(t, a):
         t["kind"] = "simple" if a["kind"] == "simple" else "full"
     if "done" in a:
         t["done"] = bool(a["done"])
+    if "priority" in a:
+        v = a["priority"]
+        if isinstance(v, str) and v.strip().casefold() in PRI_NAMES.values():
+            v = next(k for k, n in PRI_NAMES.items() if n == v.strip().casefold())
+        if not (isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 3):
+            raise ToolError("priority must be 0 (hold: don't work on it), 1 (low), 2 (normal) or 3 (high)")
+        t["pri"] = v
     t["glow"] = True  # highlights the note in the page until opened
 
 
@@ -238,17 +256,22 @@ def t_get_selected(st, a):
     def go(b):
         want = (a.get("project") or "").strip().casefold()
         mine = lambda p: not want or want in (p["name"].casefold(), p["id"].casefold())
-        rows = [{**detail(p, t), "project_description": p["desc"]} for p in b["projects"] if mine(p) for t in p["tickets"] if t["sel"]]
+        picked = [(p, t) for p in b["projects"] if mine(p) for t in p["tickets"] if t["sel"]]
+        # Priority 0 = on hold: never handed out. The rest come highest priority first, then by due date.
+        held = [{"id": t["id"], "title": t["title"], "project": p["name"]} for p, t in picked if t["pri"] == 0]
+        picked = sorted((x for x in picked if x[1]["pri"] > 0), key=lambda x: (-x[1]["pri"], x[1]["due"] or "9999"))
+        rows = [{**detail(p, t), "project_description": p["desc"]} for p, t in picked]
         # Selected tickets of other projects belong to those projects' own Claude (tmux windows, see scripts/claude-route); report, don't hand over.
         other = {}
         for p in b["projects"]:
             if not mine(p):
-                n = sum(1 for t in p["tickets"] if t["sel"])
+                n = sum(1 for t in p["tickets"] if t["sel"] and t["pri"] > 0)
                 if n:
                     other[p["name"]] = n
-        note = "" if rows else ("Nothing is selected for this project." if want and other else "Nothing is selected. Ask the user to press 'Select for work' on the board and pick tickets.")
+        note = "" if rows else ("Everything selected is on hold (priority 0), so there is nothing to work on." if held else "Nothing is selected for this project." if want and other else "Nothing is selected. Ask the user to press 'Select for work' on the board and pick tickets.")
         how = {"work": WORK, "plan": PLAN}.get(a.get("purpose"))
-        return {"today": today(), "count": len(rows), **({"note": note} if note else {}), **({"instructions": how} if how and rows else {}),
+        return {"today": today(), "count": len(rows), **({"note": note} if note else {}),
+                **({"held": held, "held_note": "Priority 0 = on hold. These are selected but must not be worked on; mention them in the report."} if held else {}), **({"instructions": how} if how and rows else {}),
                 **({"other_projects": [{"project": k, "selected": v} for k, v in other.items()],
                     "other_projects_note": "These belong to the Claude of their own project. Leave them selected and don't work on them here; `~/projects/stickynotes/scripts/claude-route dispatch` hands them to the right window."} if other else {}),
                 "tickets": rows}
@@ -278,7 +301,7 @@ def t_add_ticket(st, a):
     def go(b):
         p = find_project(b, a.get("project"))
         t = {"id": uid(), "kind": "full", "title": str(a["title"])[:120], "category": "", "desc": "", "due": "", "done": False,
-             "criteria": [], "artifacts": [], "chat": []}
+             "criteria": [], "artifacts": [], "chat": [], "pri": 2}
         apply_fields(t, a)
         p["tickets"].append(t)
         return {"created": t["id"], "project": p["name"]}
@@ -361,6 +384,7 @@ TICKET_FIELDS = dict(
     desc={"type": "string", "description": "1-3 sentences: goal and scope."},
     steps={"type": "array", "items": STR, "description": "FULL replacement list of steps / done-conditions. Done flags are kept for unchanged text."},
     done={"type": "boolean"},
+    priority={"type": "integer", "minimum": 0, "maximum": 3, "description": "0 = on hold (never work on it), 1 low, 2 normal (default), 3 high."},
     kind={"type": "string", "enum": ["full", "simple"], "description": "'simple' = a note with only a description (title is just its first line); 'full' adds category, due date, steps, artifacts. update_ticket kind=full expands a simple one."})
 ID = {"type": "string", "description": "Ticket id from list_tickets."}
 
@@ -380,7 +404,7 @@ TOOLS = {
     "get_ticket": (t_get_ticket, "Full ticket: description, numbered steps, artifacts (e.g. plan.md) and recent planning chat.", schema({"id": ID}, ["id"])),
     "add_ticket": (t_add_ticket, "Create a ticket (use kind=simple for a quick description-only task). Goes to Catchall unless 'project' names an existing project.",
                    schema({"project": STR, **TICKET_FIELDS}, ["title"])),
-    "update_ticket": (t_update_ticket, "Change any of: title, category, due, desc, steps (full list), done.", schema({"id": ID, **TICKET_FIELDS}, ["id"])),
+    "update_ticket": (t_update_ticket, "Change any of: title, category, due, desc, steps (full list), done, priority (0 hold .. 3 high).", schema({"id": ID, **TICKET_FIELDS}, ["id"])),
     "check_step": (t_check_step, "Tick or untick one step by index (see get_ticket).",
                    schema({"id": ID, "index": {"type": "integer"}, "done": {"type": "boolean"}}, ["id", "index"])),
     "move_ticket": (t_move_ticket, "Move a ticket to another project by name.", schema({"id": ID, "project": STR}, ["id", "project"])),
@@ -414,7 +438,7 @@ WORK = """Work on the tickets I selected on my sticky-notes board.
 1. Find out which project this session owns: run `~/projects/stickynotes/scripts/claude-route whoami` (prints the board project for the current folder; empty = this folder isn't mapped). If it prints a project, call get_selected with purpose=work and project=<that name>: only that project's tickets are yours. Tickets of other projects belong to the Claude running in their own tmux window; the answer lists them under other_projects. Leave them alone and mention them in your report (the user can hand them over with `claude-route dispatch`). If nothing is printed, call get_selected without project. If nothing is selected, tell me and stop.
 2. Say in a few lines what you'll do, in what order. Work out the project's folder (the map: `claude-route map`; usually ~/projects/<name>) and follow its CLAUDE.md.
 3. Save tokens: hand small, self-contained subtasks (finding where something is used, running or fixing tests, mechanical edits across files, drafting docs or summaries, reading logs) to a Sonnet subagent: Agent tool with model "sonnet", giving it the exact task, the files and what to report back. Keep planning, design decisions, anything risky and the review of its output in this session. Check what it returns before relying on it, and note in log_to_ticket which subtasks went to Sonnet.
-4. Work through the tickets. As each step is done, check_step it. When a ticket is finished: update_ticket done=true, log_to_ticket a one-line summary of what changed, and select_tickets selected=false.
+4. Work through the tickets in the order given (highest priority first; priority 3 high, 2 normal, 1 low; priority 0 = on hold, those are never included, only listed under `held`: leave them alone). As each step is done, check_step it. When a ticket is finished: update_ticket done=true, log_to_ticket a one-line summary of what changed, and select_tickets selected=false.
 5. A ticket that needs something only I can do (an account, hardware, a decision): log_to_ticket what's needed, leave it selected, and move on.
 6. Ask before anything risky or outward-facing (pushing, releasing, deleting, spending money), unless the project's own rules allow it.
 7. Finish with a short report per ticket: done, partly done, or blocked and why. Mention selected tickets that belong to other projects."""
@@ -505,6 +529,53 @@ def ai_default_model(ai):
         return ""
 
 
+class ExecQueue:
+    """"Work on this project" requests from the page's ▶ button. The server usually runs in Docker and can't reach the host's tmux, so it
+    only queues the request; `scripts/claude-route watch` on the host polls it, types the fixed work prompt into the project's Claude window
+    and acks. Nothing but the project is taken from the client: the prompt text is never client-supplied."""
+    TTL = 600  # a request nobody picked up in 10 minutes is dropped, so a long watcher outage can't fire stale presses later
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.items = []
+        self.seen = None  # monotonic time of the watcher's last poll
+
+    def _expire(self):
+        now = time.time()
+        for i in self.items:
+            if i["status"] == "queued" and now - i["ts"] > self.TTL:
+                i["status"], i["msg"] = "expired", "No dispatcher picked this up (is `claude-route watch` running?)"
+
+    def add(self, pid, name, n):
+        with self.lock:
+            self._expire()
+            for i in self.items:
+                if i["project"] == pid and i["status"] == "queued":
+                    return i
+            i = {"id": uid(), "project": pid, "name": name, "n": n, "ts": time.time(), "status": "queued", "msg": ""}
+            self.items = (self.items + [i])[-30:]
+            return i
+
+    def ack(self, rid, status, msg):
+        with self.lock:
+            for i in self.items:
+                if i["id"] == rid and i["status"] == "queued":
+                    i["status"], i["msg"] = ("sent" if status == "sent" else "failed"), str(msg)[:300]
+                    return True
+        return False
+
+    def view(self, watcher=False):
+        with self.lock:
+            if watcher:
+                self.seen = time.monotonic()
+            self._expire()
+            age = None if self.seen is None else round(time.monotonic() - self.seen, 1)
+            return {"watcher_age": age, "requests": [dict(i) for i in self.items]}
+
+
+EXEC = ExecQueue()
+
+
 def make_handler(store, allowed_hosts, allowed_nets=(), ai=None):
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -562,6 +633,26 @@ def make_handler(store, allowed_hosts, allowed_nets=(), ai=None):
             except Exception as e:
                 return self.send(502, {"error": "AI server unreachable: " + str(e)})
 
+        def execute(self):
+            """POST /api/execute {project}: queue 'work on the selected tickets of this project' for the host's claude-route watch."""
+            try:
+                want = str(json.loads(self.body())["project"]).strip().casefold()
+            except Exception:
+                return self.send(400, {"error": "expected {project}"})
+
+            def go(b):
+                p = next((p for p in b["projects"] if want in (p["id"].casefold(), p["name"].casefold())), None)
+                if not p:
+                    return None, 0
+                return p, sum(1 for t in p["tickets"] if t["sel"] and not t["done"] and t["pri"] > 0)
+            p, n = store.read(go)
+            if not p:
+                return self.send(404, {"error": "no such project"})
+            if not n:
+                return self.send(409, {"error": "Nothing to work on: select tickets in this project first (priority 0 tickets are skipped)."})
+            item = EXEC.add(p["id"], p["name"], n)
+            self.send(200, {"request": item, **{k: v for k, v in EXEC.view().items() if k == "watcher_age"}})
+
         def do_GET(self):
             if not self.guard():
                 return
@@ -574,6 +665,8 @@ def make_handler(store, allowed_hosts, allowed_nets=(), ai=None):
                 if since and since[0] == str(rev):
                     return self.send(200, {"rev": rev, "unchanged": True})
                 return self.send(200, {"rev": rev, "board": data})
+            if u.path == "/api/execute":
+                return self.send(200, EXEC.view(watcher="watch" in parse_qs(u.query)))
             if u.path == "/mcp":
                 return self.send(405, {"error": "POST only"})
             if u.path.startswith("/ai/"):
@@ -600,6 +693,15 @@ def make_handler(store, allowed_hosts, allowed_nets=(), ai=None):
                 return
             if urlparse(self.path).path.startswith("/ai/"):
                 return self.ai_proxy(urlparse(self.path).path)
+            if urlparse(self.path).path == "/api/execute":
+                return self.execute()
+            if urlparse(self.path).path == "/api/execute/ack":
+                try:
+                    j = json.loads(self.body())
+                    ok = EXEC.ack(str(j["id"]), j.get("status"), j.get("msg", ""))
+                except Exception:
+                    return self.send(400, {"error": "expected {id, status, msg}"})
+                return self.send(200 if ok else 404, {"ok": ok})
             if urlparse(self.path).path != "/mcp":
                 return self.send(404, {"error": "not found"})
             try:

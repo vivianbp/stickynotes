@@ -31,6 +31,10 @@ textarea{resize:vertical;min-height:70px}
 .note{border-radius:4px 4px 10px 4px;padding:10px;color:#1d1d1d;cursor:pointer;box-shadow:0 3px 8px #0006;position:relative}
 .note b{display:block;word-break:break-word}
 .note small{opacity:.75;margin-right:6px}
+.note .prio{float:right;font-size:11px;font-weight:700;border-radius:10px;padding:1px 7px;background:#0002;margin:0 0 0 6px}
+.note .prio.p3{background:#c0392b;color:#fff}.note .prio.p0{background:#555;color:#eee}
+.note.hold{opacity:.5;filter:grayscale(.7)}.note.hold b{font-style:italic}
+.colh .t .acts{display:flex;gap:4px}.colh .run{padding:2px 8px}
 .note.done{opacity:.55}.note.done b{text-decoration:line-through}
 .note.late .due{color:#a3171e;font-weight:700;opacity:1}
 .note.glow{animation:g 1.4s infinite alternate}
@@ -92,7 +96,8 @@ const store={
 };
 const newCatchall=()=>({id:uid(),name:"Catchall",desc:"Small one-off things.",catchall:true,tickets:[]});
 const firstLine=v=>String(v).split("\n")[0].trim().slice(0,80);
-const newTicket=(title,o={})=>({id:uid(),kind:o.kind==="simple"?"simple":"full",title,category:o.category||"",desc:o.desc||"",due:o.due||"",done:false,
+const PRI=["hold","low","normal","high"];
+const newTicket=(title,o={})=>({pri:2,id:uid(),kind:o.kind==="simple"?"simple":"full",title,category:o.category||"",desc:o.desc||"",due:o.due||"",done:false,
   criteria:(o.criteria||[]).map(x=>({text:x,done:false})),artifacts:[],chat:[]});
 function migrate(o){ /* v1 (columns of tasks) -> v2 (projects of tickets) */
   if(o&&o.v===2)return o;
@@ -104,7 +109,7 @@ function migrate(o){ /* v1 (columns of tasks) -> v2 (projects of tickets) */
 function norm(s){
   s.v=2;s.agent=!!s.agent;s.chat=!!s.chat; /* planning chat is opt-in (needs an LLM) */ s.projects=Array.isArray(s.projects)?s.projects:[];
   if(!s.projects.some(p=>p.catchall))s.projects.unshift(newCatchall());
-  s.projects.forEach(p=>{p.id=p.id||uid();p.desc=p.desc||"";p.tickets=p.tickets||[];p.tickets.forEach(t=>{t.id=t.id||uid();t.criteria=t.criteria||[];t.artifacts=t.artifacts||[];t.chat=t.chat||[];t.due=t.due||"";t.category=t.category||"";t.desc=t.desc||"";t.kind=t.kind==="simple"?"simple":"full";t.sel=!!t.sel})});
+  s.projects.forEach(p=>{p.id=p.id||uid();p.desc=p.desc||"";p.tickets=p.tickets||[];p.tickets.forEach(t=>{t.id=t.id||uid();t.criteria=t.criteria||[];t.artifacts=t.artifacts||[];t.chat=t.chat||[];t.due=t.due||"";t.category=t.category||"";t.desc=t.desc||"";t.kind=t.kind==="simple"?"simple":"full";t.sel=!!t.sel;t.pri=Number.isInteger(t.pri)&&t.pri>=0&&t.pri<=3?t.pri:2})});
   return s;
 }
 let S;
@@ -134,7 +139,7 @@ async function poll(){
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const today=()=>new Date().toLocaleDateString("en-CA");
-function toast(t){const d=document.createElement("div");d.className="toast";d.textContent=t;document.body.append(d);setTimeout(()=>d.remove(),1800)}
+function toast(t,ms){const d=document.createElement("div");d.className="toast";d.textContent=t;document.body.append(d);setTimeout(()=>d.remove(),ms||1800)}
 function catColor(c){if(!c)return PASTEL[0];let h=0;for(const ch of c)h=(h*31+ch.charCodeAt(0))>>>0;return PASTEL[h%PASTEL.length]}
 function ask(msg,def,cb){const d=$("#dlg");d.innerHTML=`<label>${esc(msg)}</label><input id="aqv" value="${esc(def||"")}"><div class="spread"><span></span><span><button id="aqn">Cancel</button> <button class="pri" id="aqy" data-enter>OK</button></span></div>`;d.querySelector("#aqn").onclick=()=>dismiss();d.querySelector("#aqy").onclick=()=>{const v=d.querySelector("#aqv").value;d.close();cb(v)};if(!d.open)d.showModal()}
 function sure(msg,cb){const d=$("#dlg");d.innerHTML=`<p>${esc(msg)}</p><div class="spread"><span></span><span><button id="sn">Cancel</button> <button class="pri" id="sy">Yes</button></span></div>`;d.querySelector("#sn").onclick=()=>dismiss();d.querySelector("#sy").onclick=()=>{d.close();cb()};if(!d.open)d.showModal()}
@@ -155,10 +160,10 @@ function render(){
   const b=$("#board");const sx=b.scrollLeft;b.innerHTML="";
   S.projects.forEach(p=>{
     const el=document.createElement("section");el.className="col";el.dataset.id=p.id;
-    const open=p.tickets.filter(t=>!t.done).sort((a,b)=>(a.due||"9999").localeCompare(b.due||"9999")),dn=p.tickets.filter(t=>t.done);
-    el.innerHTML=`<div class="colh"><div class="t"><span>${esc(p.name)} <small style="color:var(--mut)">${open.length}</small></span><button data-edit="${p.id}">⋯</button></div>${p.desc?`<div class="d">${esc(p.desc)}</div>`:""}</div><div class="cards"></div><div class="addrow"><button data-add="${p.id}">+ Ticket</button><button data-add="${p.id}" data-simple="1" title="A note with only a description">+ Simple</button></div>`;
-    el.querySelector(".colh").onclick=e=>{if(!selMode||e.target.closest("[data-edit]"))return;  // select mode: the header (de)selects all open tickets
-      const all=open.length&&open.every(t=>t.sel);open.forEach(t=>t.sel=!all);save();render()};
+    const open=p.tickets.filter(t=>!t.done).sort((a,b)=>(b.pri-a.pri)||(a.due||"9999").localeCompare(b.due||"9999")),dn=p.tickets.filter(t=>t.done);
+    el.innerHTML=`<div class="colh"><div class="t"><span>${esc(p.name)} <small style="color:var(--mut)">${open.length}</small></span><span class="acts"><button class="run" data-run="${p.id}" title="Send 'work on selected' for this project to its Claude (tmux)">▶</button><button data-edit="${p.id}">⋯</button></span></div>${p.desc?`<div class="d">${esc(p.desc)}</div>`:""}</div><div class="cards"></div><div class="addrow"><button data-add="${p.id}">+ Ticket</button><button data-add="${p.id}" data-simple="1" title="A note with only a description">+ Simple</button></div>`;
+    el.querySelector(".colh").onclick=e=>{if(!selMode||e.target.closest("[data-edit],[data-run]"))return;  // select mode: the header (de)selects all open tickets (not the ones on hold)
+      const w=open.filter(t=>t.pri>0),all=w.length&&w.every(t=>t.sel);w.forEach(t=>t.sel=!all);save();render()};
     const cards=el.querySelector(".cards");
     const groups=new Map();
     const simp=open.filter(t=>t.kind==="simple");
@@ -179,12 +184,13 @@ function render(){
 }
 function noteEl(t){
   const n=document.createElement("div");const late=!t.done&&t.due&&t.due<today();
-  n.className="note"+(t.sel?" picked":"")+(t.kind==="simple"?" simple":"")+(t.glow?" glow":"")+(t.done?" done":"")+(late?" late":"");n.draggable=true;
+  n.className="note"+(t.sel&&t.pri>0?" picked":"")+(t.kind==="simple"?" simple":"")+(t.glow?" glow":"")+(t.done?" done":"")+(late?" late":"")+(t.pri===0&&!t.done?" hold":"");n.draggable=true;
+  const pb=t.pri===2||t.done?"":`<span class="prio p${t.pri}" title="Priority: ${PRI[t.pri]}">${t.pri===0?"⏸ hold":t.pri===3?"▲ high":"▼ low"}</span>`;
   if(t.kind!=="simple")n.style.background=catColor(t.category);
   const done=t.criteria.filter(c=>c.done).length,tot=t.criteria.length;
   const due=t.due?`<small class="due">${late?"⚠ ":"📅 "}${esc(new Date(t.due+"T00:00").toLocaleDateString(undefined,{month:"short",day:"numeric"}))}</small>`:"";
-  if(t.kind==="simple")n.innerHTML=`<span>${esc(t.desc||t.title)}</span>${t.chat.length?`<small>💬 ${t.chat.length}</small>`:""}`;
-  else n.innerHTML=`${busy.has(t.id)?'<span class="tag">⏳ Thinking…</span>':""}<b>${esc(t.title)}</b>${t.category?`<small>${esc(t.category)}</small>`:""}${due}${tot?`<small>☑ ${done}/${tot}</small>`:""}${t.artifacts.length?`<small>📎 ${t.artifacts.length}</small>`:""}${t.chat.length?`<small>💬 ${t.chat.length}</small>`:""}${tot?`<div class="bar"><i style="width:${done/tot*100}%"></i></div>`:""}`;
+  if(t.kind==="simple")n.innerHTML=`${pb}<span>${esc(t.desc||t.title)}</span>${t.chat.length?`<small>💬 ${t.chat.length}</small>`:""}`;
+  else n.innerHTML=`${pb}${busy.has(t.id)?'<span class="tag">⏳ Thinking…</span>':""}<b>${esc(t.title)}</b>${t.category?`<small>${esc(t.category)}</small>`:""}${due}${tot?`<small>☑ ${done}/${tot}</small>`:""}${t.artifacts.length?`<small>📎 ${t.artifacts.length}</small>`:""}${t.chat.length?`<small>💬 ${t.chat.length}</small>`:""}${tot?`<div class="bar"><i style="width:${done/tot*100}%"></i></div>`:""}`;
   n.addEventListener("dragstart",e=>e.dataTransfer.setData("text/plain",t.id));
   n.onclick=()=>{if(selMode){t.sel=!t.sel;save();render();return}t.glow=false;save();openTicket(t.id)};
   return n;
@@ -201,17 +207,19 @@ function openTicket(id,tab){
   const C=cur={id,tab:tab||(S.chat&&t.chat.length?"chat":"details"),draft:""};
   const sync=()=>{if(t.kind==="simple"){const q=d.querySelector("#s_d");if(q){t.desc=q.value;t.title=firstLine(q.value);save()}return}
     if(C.tab!=="details")return;const q=s=>d.querySelector(s);if(!q("#f_t"))return;
-    t.title=q("#f_t").value;t.category=q("#f_c").value.trim();t.due=q("#f_due").value;t.desc=q("#f_d").value;
+    t.title=q("#f_t").value;t.category=q("#f_c").value.trim();t.due=q("#f_due").value;t.desc=q("#f_d").value;t.pri=+q("#f_p").value;
     t.criteria=[...d.querySelectorAll("#crit .row")].map(r=>({text:r.querySelector("[data-ct]").value,done:r.querySelector("[data-ck]").checked}));save()};
   const tabs=()=>`<div class="tabs"><button data-tab="details" class="${C.tab==="details"?"sel":""}">Details</button>${(S.chat||t.chat.length)?`<button data-tab="chat" class="${C.tab==="chat"?"sel":""}">${S.chat?"💬 Chat":"📝 Log"}${t.chat.length?" ("+t.chat.length+")":""}</button>`:""}</div>`;
   C.draw=()=>{
     const f=find(id);if(!f)return;
     if(t.kind==="simple"){
       d.innerHTML=`<label>Task</label><textarea id="s_d" style="min-height:140px" placeholder="What needs doing?  (Ctrl+Enter to save)">${esc(t.desc)}</textarea>
+      <label>Priority</label><select id="f_p">${PRI.map((n,i)=>`<option value="${i}" ${i===t.pri?"selected":""}>${i===0?"0 · hold (don't work on it)":i+" · "+n}</option>`).join("")}</select>
       <label>Project</label><select id="f_m">${S.projects.map(p=>`<option value="${p.id}" ${p.id===f.p.id?"selected":""}>${esc(p.name)}</option>`).join("")}</select>
       <div class="row" style="margin-top:12px"><input type="checkbox" id="f_done" ${t.done?"checked":""}><label style="margin:0;font-size:14px;color:var(--ink)" for="f_done">Done</label></div>
       <div class="spread"><span><button id="del">Delete</button> <button id="expand" title="Add category, due date, steps and artifacts">Expand to full ticket</button></span><button class="pri" id="cancel">Close</button></div>`;
       const sd=d.querySelector("#s_d");sd.onkeydown=e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();d.close()}};if(!t.desc)sd.focus();
+      d.querySelector("#f_p").onchange=e=>{t.pri=+e.target.value;save();render()};
       d.querySelector("#f_m").onchange=e=>{move(id,e.target.value,"user");C.draw()};
       d.querySelector("#f_done").onchange=e=>{t.done=e.target.checked;save();render()};
       d.querySelector("#expand").onclick=()=>{t.kind="full";save();render();C.draw()};
@@ -232,6 +240,7 @@ function openTicket(id,tab){
       d.innerHTML=`${tabs()}<label>Title</label><input id="f_t" value="${esc(t.title)}">
       <div class="row"><div style="flex:1"><label>Category</label><input id="f_c" value="${esc(t.category)}" list="cats"></div><div style="flex:1"><label>Due</label><input id="f_due" type="date" value="${esc(t.due)}"></div></div>
       <datalist id="cats">${[...new Set(f.p.tickets.map(x=>x.category).filter(Boolean))].map(c=>`<option value="${esc(c)}">`).join("")}</datalist>
+      <div class="row"><div style="flex:1"><label>Priority</label><select id="f_p">${PRI.map((n,i)=>`<option value="${i}" ${i===t.pri?"selected":""}>${i===0?"0 · hold (don't work on it)":i+" · "+n}</option>`).join("")}</select></div></div>
       <label>Description</label><textarea id="f_d">${esc(t.desc)}</textarea>
       <label>Criteria / steps</label><div id="crit">${t.criteria.map((c,i)=>`<div class="row ${c.done?"done":""}"><input type="checkbox" data-ck="${i}" ${c.done?"checked":""}><input type="text" data-ct="${i}" value="${esc(c.text)}"><button data-cx="${i}">✕</button></div>`).join("")}</div>
       <button id="addc">+ Item</button>
@@ -312,7 +321,22 @@ $("#exp").onclick=()=>{const d=$("#dlg");d.innerHTML=`<label>Board JSON (stickyn
 $("#imp").onclick=()=>{const d=$("#dlg");d.innerHTML=`<label>Paste board JSON (current or older format), or choose a file</label><textarea id="im" style="min-height:200px"></textarea><input id="imf" type="file" accept=".json,application/json"><div class="spread"><button onclick="dismiss()">Cancel</button><button class="pri" id="imgo" data-enter>Import (replaces board)</button></div>`;
   d.querySelector("#imf").onchange=async e=>{const f=e.target.files[0];if(f)d.querySelector("#im").value=await f.text()};
   d.querySelector("#imgo").onclick=()=>{try{const j=JSON.parse(d.querySelector("#im").value);if(!j.projects||!j.projects.length)throw 0;S=norm(migrate(j));save();d.close();render();toast("Imported")}catch(_){toast("Not a valid board file")}};d.showModal()};
-document.addEventListener("click",e=>{const a=e.target.closest("[data-add]"),h=e.target.closest("[data-edit]");
+async function runProject(pid){
+  const p=S.projects.find(c=>c.id===pid);if(!p)return;
+  if(!remote){toast("Needs the server (open the page from it)");return}
+  const n=p.tickets.filter(t=>t.sel&&!t.done&&t.pri>0).length;
+  if(!n){toast("Select tickets in "+p.name+" first (☑ Select for work)");return}
+  try{
+    const r=await fetch("/api/execute",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({project:pid})}),j=await r.json();
+    if(!r.ok){toast(j.error||"Could not send",4000);return}
+    toast(j.watcher_age==null||j.watcher_age>20?"Queued — but no dispatcher is running (claude-route watch)":"Sending to "+p.name+"'s Claude…");
+    for(let i=0;i<20;i++){await new Promise(z=>setTimeout(z,1000));const v=await(await fetch("/api/execute")).json(),q=v.requests.find(x=>x.id===j.request.id);
+      if(q&&q.status!=="queued"){toast(q.status==="sent"?"✓ Sent to "+p.name+"'s Claude":"✗ "+(q.msg||q.status),4000);return}}
+    toast("Still queued — waiting for the dispatcher")
+  }catch(e){toast("Could not reach the server")}
+}
+document.addEventListener("click",e=>{const rn=e.target.closest("[data-run]");if(rn){runProject(rn.dataset.run);return}
+  const a=e.target.closest("[data-add]"),h=e.target.closest("[data-edit]");
   if(a){const p=S.projects.find(c=>c.id===a.dataset.add);const t=a.dataset.simple?newTicket("New task",{kind:"simple"}):newTicket("New ticket");p.tickets.push(t);save();render();openTicket(t.id,"details")}
   if(h){const p=S.projects.find(c=>c.id===h.dataset.edit);const d=$("#dlg");
     d.innerHTML=`<label>Project name</label><input id="cn" value="${esc(p.name)}"><label>Description (context the planner sees)</label><textarea id="cd">${esc(p.desc)}</textarea><div class="spread">${p.catchall?"<span></span>":'<button id="cdel">Delete project</button>'}<span><button onclick="dismiss()">Cancel</button> <button class="pri" id="cok" data-enter>Save</button></span></div>`;
