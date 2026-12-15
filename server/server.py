@@ -38,6 +38,17 @@ def new_catchall():
 PRI_NAMES = {0: "hold", 1: "low", 2: "normal", 3: "high"}
 
 
+SUB_MODELS = ("sonnet", "haiku")
+
+
+def clamp_sub(v):
+    """Ticket 'run fully in a subagent': "" = off, else the subagent model. True (the first version of the flag) means sonnet."""
+    if v is True:
+        return "sonnet"
+    v = v.strip().casefold() if isinstance(v, str) else ""
+    return v if v in SUB_MODELS else ""
+
+
 def clamp_pri(v):
     """Ticket priority: 0 = on hold (never worked on), 1 low, 2 normal (default), 3 high."""
     return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 3 else 2
@@ -70,7 +81,7 @@ def norm(s):
             t["kind"] = "simple" if t.get("kind") == "simple" else "full"
             t["sel"] = bool(t.get("sel"))
             t["pri"] = clamp_pri(t.get("pri"))
-            t["sub"] = bool(t.get("sub"))  # "run fully in a subagent": work on it in a fresh Sonnet subagent, not this session
+            t["sub"] = clamp_sub(t.get("sub"))  # "run fully in a subagent": "" off, "sonnet" or "haiku" = the model of the fresh subagent that does the whole ticket
             t.pop("glow", None)  # the "agent edited this" highlight was removed; drop old flags
     return s
 
@@ -169,7 +180,7 @@ def summary(p, t):
     return {"id": t["id"], "kind": t["kind"], "project": p["name"], "title": t["title"], "category": t["category"], "due": t["due"],
             "done": t["done"], "overdue": bool(t["due"] and not t["done"] and t["due"] < today()),
             "steps": f"{done}/{len(t['criteria'])}", "artifacts": len(t["artifacts"]), "chat_messages": len(t["chat"]),
-            "selected": t["sel"], "priority": t["pri"], "priority_name": PRI_NAMES[t["pri"]], "subagent": t["sub"]}
+            "selected": t["sel"], "priority": t["pri"], "priority_name": PRI_NAMES[t["pri"]], "subagent": t["sub"] or False}
 
 
 def check_due(v):
@@ -199,7 +210,10 @@ def apply_fields(t, a):
     if "done" in a:
         t["done"] = bool(a["done"])
     if "subagent" in a:
-        t["sub"] = bool(a["subagent"])
+        v = a["subagent"]
+        if not (v is None or isinstance(v, bool) or (isinstance(v, str) and (not v.strip() or v.strip().casefold() in SUB_MODELS + ("off", "none", "false")))):
+            raise ToolError("subagent must be \"sonnet\", \"haiku\", or false/\"off\" to turn it off")
+        t["sub"] = clamp_sub(v)
     if "priority" in a:
         v = a["priority"]
         if isinstance(v, str) and v.strip().casefold() in PRI_NAMES.values():
@@ -304,7 +318,7 @@ def t_add_ticket(st, a):
     def go(b):
         p = find_project(b, a.get("project"))
         t = {"id": uid(), "kind": "full", "title": str(a["title"])[:120], "category": "", "desc": "", "due": "", "done": False,
-             "criteria": [], "artifacts": [], "chat": [], "pri": 2, "sub": False}
+             "criteria": [], "artifacts": [], "chat": [], "pri": 2, "sub": ""}
         apply_fields(t, a)
         p["tickets"].append(t)
         return {"created": t["id"], "project": p["name"]}
@@ -384,7 +398,7 @@ TICKET_FIELDS = dict(
     steps={"type": "array", "items": STR, "description": "FULL replacement list of steps / done-conditions. Done flags are kept for unchanged text."},
     done={"type": "boolean"},
     priority={"type": "integer", "minimum": 0, "maximum": 3, "description": "0 = on hold (never work on it), 1 low, 2 normal (default), 3 high."},
-    subagent={"type": "boolean", "description": "true = 'Run fully in a subagent': a fresh Sonnet subagent does the whole ticket from a self-contained brief (cheaper: it doesn't need this session's context). It has no board access, so the session logs the details to the ticket."},
+    subagent={"description": "'Run fully in a subagent': \"sonnet\" or \"haiku\" = a fresh subagent of that model does the whole ticket from a self-contained brief (cheaper: it doesn't need this session's context; haiku for simple mechanical work). false or \"off\" = the session does it. true means sonnet. The subagent has no board access, so the session logs the details to the ticket.", "enum": [True, False, "sonnet", "haiku", "off"]},
     kind={"type": "string", "enum": ["full", "simple"], "description": "'simple' = a note with only a description (title is just its first line); 'full' adds category, due date, steps, artifacts. update_ticket kind=full expands a simple one."})
 ID = {"type": "string", "description": "Ticket id from list_tickets."}
 
@@ -439,7 +453,7 @@ WORK = """Work on the tickets I selected on my sticky-notes board.
 2. Say in a few lines what you'll do, in what order. Work out the project's folder (the map: `claude-route map`; usually ~/projects/<name>) and follow its CLAUDE.md.
 3. Save tokens: hand small, self-contained subtasks (finding where something is used, running or fixing tests, mechanical edits across files, drafting docs or summaries, reading logs) to a Sonnet subagent: Agent tool with model "sonnet", giving it the exact task, the files and what to report back. Keep planning, design decisions, anything risky and the review of its output in this session. Check what it returns before relying on it, and note in log_to_ticket which subtasks went to Sonnet.
 4. Work through the tickets in the order given (highest priority first; priority 3 high, 2 normal, 1 low; priority 0 = on hold, those are never included, only listed under `held`: leave them alone). As each step is done, check_step it. When a ticket is finished: update_ticket done=true, log_to_ticket a one-line summary of what changed, and select_tickets selected=false.
-4b. A ticket with `subagent: true` ("Run fully in a subagent") is work that doesn't need this session's context, so don't do it here. Start ONE fresh Sonnet subagent for the whole ticket (Agent tool, model "sonnet", not a fork) and give it a self-contained brief: the ticket's title, description, steps and artifacts, the project folder and a pointer to that folder's CLAUDE.md, and the rules it must follow (no pushing, releasing, deleting or spending; report what it did, which files it changed, which commands and tests it ran and what is left). It has no board access (don't give it the stickynotes tools; you speak for it). When it returns, review its report, check_step the steps that are really done, and log_to_ticket the details, since the log is where I read what happened: what it did, files changed, test results, open questions, and that it ran in a subagent. Only mark the ticket done and unselect it once you have checked the result; if it came back unfinished or wrong, say so in the log, leave it selected and do the rest yourself or re-brief it once.
+4b. A ticket with `subagent: "sonnet"` or `subagent: "haiku"` ("Run fully in a subagent") is work that doesn't need this session's context, so don't do it here. Start ONE fresh subagent for the whole ticket (Agent tool, with the model named in `subagent`, not a fork). Sonnet is for real work (code changes, tests, research); Haiku is for simple, mechanical or lookup-style tickets, so if a Haiku ticket turns out to need judgement, say so in the log and redo it with Sonnet or yourself. Give it a self-contained brief: the ticket's title, description, steps and artifacts, the project folder and a pointer to that folder's CLAUDE.md, and the rules it must follow (no pushing, releasing, deleting or spending; report what it did, which files it changed, which commands and tests it ran and what is left). It has no board access (don't give it the stickynotes tools; you speak for it). When it returns, review its report, check_step the steps that are really done, and log_to_ticket the details, since the log is where I read what happened: what it did, which model ran it, files changed, test results, open questions. Only mark the ticket done and unselect it once you have checked the result; if it came back unfinished or wrong, say so in the log, leave it selected and do the rest yourself or re-brief it once.
 5. A ticket that needs something only I can do (an account, hardware, a decision): log_to_ticket what's needed, leave it selected, and move on.
 6. Ask before anything risky or outward-facing (pushing, releasing, deleting, spending money), unless the project's own rules allow it.
 7. Finish with a short report per ticket: done, partly done, or blocked and why. Mention selected tickets that belong to other projects."""

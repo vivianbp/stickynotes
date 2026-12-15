@@ -32,7 +32,7 @@ textarea{resize:vertical;min-height:70px}
 .note b{display:block;word-break:break-word}
 .note small{opacity:.75;margin-right:6px}
 .note .prio{float:right;font-size:11px;font-weight:700;border-radius:10px;padding:1px 7px;background:#0002;margin:0 0 0 6px}
-.note .prio.sub{background:#3b6ea5;color:#fff}.note .prio.p3{background:#c0392b;color:#fff}.note .prio.p0{background:#555;color:#eee}
+.note .prio.sub{background:#3b6ea5;color:#fff}.note .prio.sub.haiku{background:#2f8f83}.note .prio.p3{background:#c0392b;color:#fff}.note .prio.p0{background:#555;color:#eee}
 .note.hold{opacity:.5;filter:grayscale(.7)}.note.hold b{font-style:italic}
 .colh .t .acts{display:flex;gap:4px}.colh .run{padding:2px 8px}
 .note.done{opacity:.55}.note.done b{text-decoration:line-through}
@@ -99,7 +99,8 @@ const firstLine=v=>String(v).split("\n")[0].trim().slice(0,80);
 const hideDone=()=>{try{return localStorage.getItem("sn.hidedone")==="1"}catch(e){return false}};
 const hideHold=()=>{try{return localStorage.getItem("sn.hidehold")==="1"}catch(e){return false}};
 const PRI=["hold","low","normal","high"];
-const newTicket=(title,o={})=>({pri:2,sub:false,id:uid(),kind:o.kind==="simple"?"simple":"full",title,category:o.category||"",desc:o.desc||"",due:o.due||"",done:false,
+const SUBS=[["","Off · this session does it"],["sonnet","Subagent · Sonnet"],["haiku","Subagent · Haiku (simple work, cheapest)"]];
+const newTicket=(title,o={})=>({pri:2,sub:"",id:uid(),kind:o.kind==="simple"?"simple":"full",title,category:o.category||"",desc:o.desc||"",due:o.due||"",done:false,
   criteria:(o.criteria||[]).map(x=>({text:x,done:false})),artifacts:[],chat:[]});
 function migrate(o){ /* v1 (columns of tasks) -> v2 (projects of tickets) */
   if(o&&o.v===2)return o;
@@ -111,7 +112,7 @@ function migrate(o){ /* v1 (columns of tasks) -> v2 (projects of tickets) */
 function norm(s){
   s.v=2;s.agent=!!s.agent;s.chat=!!s.chat; /* planning chat is opt-in (needs an LLM) */ s.projects=Array.isArray(s.projects)?s.projects:[];
   if(!s.projects.some(p=>p.catchall))s.projects.unshift(newCatchall());
-  s.projects.forEach(p=>{p.id=p.id||uid();p.desc=p.desc||"";p.tickets=p.tickets||[];p.tickets.forEach(t=>{t.id=t.id||uid();t.criteria=t.criteria||[];t.artifacts=t.artifacts||[];t.chat=t.chat||[];t.due=t.due||"";t.category=t.category||"";t.desc=t.desc||"";t.kind=t.kind==="simple"?"simple":"full";delete t.glow;t.sub=!!t.sub;t.sel=!!t.sel;t.pri=Number.isInteger(t.pri)&&t.pri>=0&&t.pri<=3?t.pri:2})});
+  s.projects.forEach(p=>{p.id=p.id||uid();p.desc=p.desc||"";p.tickets=p.tickets||[];p.tickets.forEach(t=>{t.id=t.id||uid();t.criteria=t.criteria||[];t.artifacts=t.artifacts||[];t.chat=t.chat||[];t.due=t.due||"";t.category=t.category||"";t.desc=t.desc||"";t.kind=t.kind==="simple"?"simple":"full";delete t.glow;t.sub=t.sub===true?"sonnet":["sonnet","haiku"].includes(t.sub)?t.sub:"";t.sel=!!t.sel;t.pri=Number.isInteger(t.pri)&&t.pri>=0&&t.pri<=3?t.pri:2})});
   return s;
 }
 let S;
@@ -189,7 +190,7 @@ function render(){
 function noteEl(t){
   const n=document.createElement("div");const late=!t.done&&t.due&&t.due<today();
   n.className="note"+(t.sel&&t.pri>0?" picked":"")+(t.kind==="simple"?" simple":"")+(t.done?" done":"")+(late?" late":"")+(t.pri===0&&!t.done?" hold":"");n.draggable=true;
-  const sb=t.sub&&!t.done?`<span class="prio sub" title="Run fully in a subagent">⚙ subagent</span>`:"";
+  const sb=t.sub&&!t.done?`<span class="prio sub ${t.sub}" title="Run fully in a ${t.sub} subagent">⚙ ${t.sub}</span>`:"";
   const pb=t.pri===2||t.done?"":`<span class="prio p${t.pri}" title="Priority: ${PRI[t.pri]}">${t.pri===0?"⏸ hold":t.pri===3?"▲ high":"▼ low"}</span>`;
   if(t.kind!=="simple")n.style.background=catColor(t.category);
   const done=t.criteria.filter(c=>c.done).length,tot=t.criteria.length;
@@ -212,7 +213,7 @@ function openTicket(id,tab){
   const C=cur={id,tab:tab||(S.chat&&t.chat.length?"chat":"details"),draft:""};
   const sync=()=>{if(t.kind==="simple"){const q=d.querySelector("#s_d");if(q){t.desc=q.value;t.title=firstLine(q.value);save()}return}
     if(C.tab!=="details")return;const q=s=>d.querySelector(s);if(!q("#f_t"))return;
-    t.title=q("#f_t").value;t.category=q("#f_c").value.trim();t.due=q("#f_due").value;t.desc=q("#f_d").value;t.pri=+q("#f_p").value;t.sub=q("#f_sub").checked;
+    t.title=q("#f_t").value;t.category=q("#f_c").value.trim();t.due=q("#f_due").value;t.desc=q("#f_d").value;t.pri=+q("#f_p").value;t.sub=q("#f_sub").value;
     t.criteria=[...d.querySelectorAll("#crit .row")].map(r=>({text:r.querySelector("[data-ct]").value,done:r.querySelector("[data-ck]").checked}));save()};
   const tabs=()=>`<div class="tabs"><button data-tab="details" class="${C.tab==="details"?"sel":""}">Details</button>${(S.chat||t.chat.length)?`<button data-tab="chat" class="${C.tab==="chat"?"sel":""}">${S.chat?"💬 Chat":"📝 Log"}${t.chat.length?" ("+t.chat.length+")":""}</button>`:""}</div>`;
   C.draw=()=>{
@@ -221,12 +222,12 @@ function openTicket(id,tab){
       d.innerHTML=`<label>Task</label><textarea id="s_d" style="min-height:140px" placeholder="What needs doing?  (Ctrl+Enter to save)">${esc(t.desc)}</textarea>
       <label>Priority</label><select id="f_p">${PRI.map((n,i)=>`<option value="${i}" ${i===t.pri?"selected":""}>${i===0?"0 · hold (don't work on it)":i+" · "+n}</option>`).join("")}</select>
       <label>Project</label><select id="f_m">${S.projects.map(p=>`<option value="${p.id}" ${p.id===f.p.id?"selected":""}>${esc(p.name)}</option>`).join("")}</select>
-      <div class="row" style="margin-top:10px"><input type="checkbox" id="f_sub" ${t.sub?"checked":""}><label style="margin:0;font-size:14px;color:var(--ink)" for="f_sub" title="A fresh Sonnet subagent does the whole ticket without this session's context, to save tokens. Details go into the ticket's log.">Run fully in a subagent (saves tokens)</label></div>
+      <label title="A fresh subagent does the whole ticket without this session's context, to save tokens. Details go into the ticket's log. Haiku is for simple, mechanical work.">Run fully in a subagent</label><select id="f_sub">${SUBS.map(([v,n])=>`<option value="${v}" ${v===t.sub?"selected":""}>${n}</option>`).join("")}</select>
       <div class="row" style="margin-top:12px"><input type="checkbox" id="f_done" ${t.done?"checked":""}><label style="margin:0;font-size:14px;color:var(--ink)" for="f_done">Done</label></div>
       <div class="spread"><span><button id="del">Delete</button> <button id="expand" title="Add category, due date, steps and artifacts">Expand to full ticket</button></span><button class="pri" id="cancel">Close</button></div>`;
       const sd=d.querySelector("#s_d");sd.onkeydown=e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();d.close()}};if(!t.desc)sd.focus();
       d.querySelector("#f_p").onchange=e=>{t.pri=+e.target.value;save();render()};
-      d.querySelector("#f_sub").onchange=e=>{t.sub=e.target.checked;save();render()};
+      d.querySelector("#f_sub").onchange=e=>{t.sub=e.target.value;save();render()};
       d.querySelector("#f_m").onchange=e=>{move(id,e.target.value,"user");C.draw()};
       d.querySelector("#f_done").onchange=e=>{t.done=e.target.checked;save();render()};
       d.querySelector("#expand").onclick=()=>{t.kind="full";save();render();C.draw()};
@@ -255,7 +256,7 @@ function openTicket(id,tab){
       ${t.artifacts.map((a,i)=>`<div class="row"><button data-av="${i}" style="flex:1;text-align:left">📄 ${esc(a.name)}</button><button data-ax="${i}">✕</button></div>`).join("")}
       <button id="adda">+ Artifact</button>
       <label>Project</label><select id="f_m">${S.projects.map(p=>`<option value="${p.id}" ${p.id===f.p.id?"selected":""}>${esc(p.name)}</option>`).join("")}</select>
-      <div class="row" style="margin-top:10px"><input type="checkbox" id="f_sub" ${t.sub?"checked":""}><label style="margin:0;font-size:14px;color:var(--ink)" for="f_sub" title="A fresh Sonnet subagent does the whole ticket without this session's context, to save tokens. Details go into the ticket's log.">Run fully in a subagent (saves tokens)</label></div>
+      <label title="A fresh subagent does the whole ticket without this session's context, to save tokens. Details go into the ticket's log. Haiku is for simple, mechanical work.">Run fully in a subagent</label><select id="f_sub">${SUBS.map(([v,n])=>`<option value="${v}" ${v===t.sub?"selected":""}>${n}</option>`).join("")}</select>
       <div class="row" style="margin-top:12px"><input type="checkbox" id="f_done" ${t.done?"checked":""}><label style="margin:0;font-size:14px;color:var(--ink)" for="f_done">Done</label></div>
       <div class="spread"><button id="del">Delete</button><button class="pri" id="cancel">Close</button></div>`;
       d.querySelector("#addc").onclick=()=>{sync();t.criteria.push({text:"",done:false});save();C.draw()};
