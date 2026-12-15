@@ -63,6 +63,8 @@ Run it in a terminal (`scripts/claude-route watch`) or as a user service: `deplo
 
 Every ticket has a **priority**: 0 hold, 1 low, 2 normal (the default), 3 high. Columns sort by priority, then due date. A ticket on hold is dimmed, is skipped by "select all", and is never handed to Claude: `get_selected` leaves it out and lists it under `held`. Over MCP, `add_ticket` and `update_ticket` take `priority` (0-3 or the words hold, low, normal, high).
 
+**Run fully in a subagent** (a checkbox in the ticket dialog, a switch in the Android app, `subagent` in `add_ticket` / `update_ticket`) marks work that doesn't need the main session's context. When such a ticket is selected, the instructions from `get_selected` tell Claude to hand the whole ticket to a fresh Sonnet subagent with a self-contained brief instead of doing it itself, which saves tokens. The subagent has no board access, so Claude checks its result and writes the details (what was done, files changed, test results, open questions) into the ticket's log.
+
 "Hide done" and "Hide hold" in the header hide the Done group and the tickets on hold in every column (remembered per browser; the Android app has a filter menu in its top bar). A project's ⋯ dialog has "Move left" and "Move right" to reorder the columns; the order is part of the board and syncs.
 
 Two kinds: full tickets (category, due date, steps, artifacts) and simple ones (just a description). The top bar adds a simple task to the chosen project; each column has "+ Ticket" and "+ Simple". Enter accepts dialogs; Ctrl+Enter accepts from multi-line boxes. "Select for work" marks tickets for Claude to pick up.
