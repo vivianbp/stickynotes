@@ -70,6 +70,7 @@ def norm(s):
             t["kind"] = "simple" if t.get("kind") == "simple" else "full"
             t["sel"] = bool(t.get("sel"))
             t["pri"] = clamp_pri(t.get("pri"))
+            t.pop("glow", None)  # the "agent edited this" highlight was removed; drop old flags
     return s
 
 
@@ -203,7 +204,6 @@ def apply_fields(t, a):
         if not (isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 3):
             raise ToolError("priority must be 0 (hold: don't work on it), 1 (low), 2 (normal) or 3 (high)")
         t["pri"] = v
-    t["glow"] = True  # highlights the note in the page until opened
 
 
 def t_list_projects(st, a):
@@ -323,7 +323,6 @@ def t_check_step(st, a):
         if not isinstance(i, int) or not 0 <= i < len(t["criteria"]):
             raise ToolError(f"index must be 0..{len(t['criteria']) - 1}")
         t["criteria"][i]["done"] = bool(a.get("done", True))
-        t["glow"] = True
         return summary(p, t)
     return st.edit(go)
 
@@ -335,7 +334,6 @@ def t_move_ticket(st, a):
         if dest is not p:
             p["tickets"].remove(t)
             dest["tickets"].append(t)
-        t["glow"] = True
         return summary(dest, t)
     return st.edit(go)
 
@@ -348,7 +346,6 @@ def t_attach(st, a):
         p, t = find_ticket(b, a.get("id", ""))
         t["artifacts"] = [x for x in t["artifacts"] if x["name"] != a["name"]]
         t["artifacts"].append({"name": str(a["name"]), "text": str(a["text"])})
-        t["glow"] = True
         return {"attached": a["name"], "ticket": t["id"]}
     return st.edit(go)
 
@@ -360,7 +357,6 @@ def t_log(st, a):
     def go(b):
         p, t = find_ticket(b, a.get("id", ""))
         t["chat"].append({"role": "assistant", "text": str(a["text"])})
-        t["glow"] = True
         return {"logged": True, "chat_messages": len(t["chat"])}
     return st.edit(go)
 

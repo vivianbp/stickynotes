@@ -37,8 +37,6 @@ textarea{resize:vertical;min-height:70px}
 .colh .t .acts{display:flex;gap:4px}.colh .run{padding:2px 8px}
 .note.done{opacity:.55}.note.done b{text-decoration:line-through}
 .note.late .due{color:#a3171e;font-weight:700;opacity:1}
-.note.glow{animation:g 1.4s infinite alternate}
-@keyframes g{from{box-shadow:0 0 4px 1px #fff8}to{box-shadow:0 0 16px 5px #ffd166}}
 .bar{height:4px;background:#0003;border-radius:2px;margin-top:6px}.bar i{display:block;height:100%;background:#2d7a46;border-radius:2px}
 .addrow{display:flex;gap:6px;margin:0 10px 10px}.addrow button{flex:1}
 .note.simple{background:#f4f0dc;padding:8px 10px}.note.simple span{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap;word-break:break-word}
@@ -113,7 +111,7 @@ function migrate(o){ /* v1 (columns of tasks) -> v2 (projects of tickets) */
 function norm(s){
   s.v=2;s.agent=!!s.agent;s.chat=!!s.chat; /* planning chat is opt-in (needs an LLM) */ s.projects=Array.isArray(s.projects)?s.projects:[];
   if(!s.projects.some(p=>p.catchall))s.projects.unshift(newCatchall());
-  s.projects.forEach(p=>{p.id=p.id||uid();p.desc=p.desc||"";p.tickets=p.tickets||[];p.tickets.forEach(t=>{t.id=t.id||uid();t.criteria=t.criteria||[];t.artifacts=t.artifacts||[];t.chat=t.chat||[];t.due=t.due||"";t.category=t.category||"";t.desc=t.desc||"";t.kind=t.kind==="simple"?"simple":"full";t.sel=!!t.sel;t.pri=Number.isInteger(t.pri)&&t.pri>=0&&t.pri<=3?t.pri:2})});
+  s.projects.forEach(p=>{p.id=p.id||uid();p.desc=p.desc||"";p.tickets=p.tickets||[];p.tickets.forEach(t=>{t.id=t.id||uid();t.criteria=t.criteria||[];t.artifacts=t.artifacts||[];t.chat=t.chat||[];t.due=t.due||"";t.category=t.category||"";t.desc=t.desc||"";t.kind=t.kind==="simple"?"simple":"full";delete t.glow;t.sel=!!t.sel;t.pri=Number.isInteger(t.pri)&&t.pri>=0&&t.pri<=3?t.pri:2})});
   return s;
 }
 let S;
@@ -190,7 +188,7 @@ function render(){
 }
 function noteEl(t){
   const n=document.createElement("div");const late=!t.done&&t.due&&t.due<today();
-  n.className="note"+(t.sel&&t.pri>0?" picked":"")+(t.kind==="simple"?" simple":"")+(t.glow?" glow":"")+(t.done?" done":"")+(late?" late":"")+(t.pri===0&&!t.done?" hold":"");n.draggable=true;
+  n.className="note"+(t.sel&&t.pri>0?" picked":"")+(t.kind==="simple"?" simple":"")+(t.done?" done":"")+(late?" late":"")+(t.pri===0&&!t.done?" hold":"");n.draggable=true;
   const pb=t.pri===2||t.done?"":`<span class="prio p${t.pri}" title="Priority: ${PRI[t.pri]}">${t.pri===0?"⏸ hold":t.pri===3?"▲ high":"▼ low"}</span>`;
   if(t.kind!=="simple")n.style.background=catColor(t.category);
   const done=t.criteria.filter(c=>c.done).length,tot=t.criteria.length;
@@ -198,13 +196,13 @@ function noteEl(t){
   if(t.kind==="simple")n.innerHTML=`${pb}<span>${esc(t.desc||t.title)}</span>${t.chat.length?`<small>💬 ${t.chat.length}</small>`:""}`;
   else n.innerHTML=`${pb}${busy.has(t.id)?'<span class="tag">⏳ Thinking…</span>':""}<b>${esc(t.title)}</b>${t.category?`<small>${esc(t.category)}</small>`:""}${due}${tot?`<small>☑ ${done}/${tot}</small>`:""}${t.artifacts.length?`<small>📎 ${t.artifacts.length}</small>`:""}${t.chat.length?`<small>💬 ${t.chat.length}</small>`:""}${tot?`<div class="bar"><i style="width:${done/tot*100}%"></i></div>`:""}`;
   n.addEventListener("dragstart",e=>e.dataTransfer.setData("text/plain",t.id));
-  n.onclick=()=>{if(selMode){t.sel=!t.sel;save();render();return}t.glow=false;save();openTicket(t.id)};
+  n.onclick=()=>{if(selMode){t.sel=!t.sel;save();render();return}openTicket(t.id)};
   return n;
 }
 function move(id,toPid,who){
   const f=find(id);if(!f)return false;
   const dest=S.projects.find(p=>p.id===toPid);if(!dest||dest===f.p)return false;
-  f.p.tickets.splice(f.i,1);dest.tickets.push(f.t);if(who==="agent")f.t.glow=true;save();render();return true;
+  f.p.tickets.splice(f.i,1);dest.tickets.push(f.t);save();render();return true;
 }
 
 /* ---- Ticket dialog: Details tab + Chat tab. Form edits write straight through to the ticket. ---- */
@@ -423,7 +421,6 @@ Be specific and keep the plan as small as the task allows.`;
     {const a=t.criteria.map(c=>c.text),added=a.filter(x=>!b0.steps.includes(x)).length,gone=b0.steps.filter(x=>!a.includes(x)).length;if(added)ch.push("+"+added+" step"+(added>1?"s":""));if(gone)ch.push("−"+gone+" step"+(gone>1?"s":""))}
     if(((t.artifacts.find(a=>a.name==="plan.md")||{}).text||"")!==b0.plan)ch.push("plan.md");
     t.chat.push({role:"assistant",text:String(o.reply||"Updated the ticket.")+(ch.length?"\n\n✎ Changed: "+ch.join(", "):"")+(LAST?"\n"+LAST.model+" · "+LAST.s.toFixed(1)+" s · "+LAST.tok+" tokens"+(LAST.think?" · thinking on":""):"")});
-    if(!(cur&&cur.id===t.id))t.glow=true;
   }catch(e){
     {const g=find(t.id);if(!g){busy.delete(t.id);render();return}t=g.t}
     if(e.message==="NOMODEL"){t.chat.push({role:"error",text:"The local AI server has no model yet. Pull one in Ollama (for example qwen3:8b) or set a model name in ⚙ settings, then send again."});busy.delete(t.id);save();render();refreshDlg(t.id);return}
@@ -452,11 +449,11 @@ $("#idea").onsubmit=e=>{e.preventDefault();const i=$("#ideain"),v=i.value.trim()
 window.stickynotes={
   _w(){if(!S.agent)throw new Error("Agent write access is off");},
   read:()=>JSON.parse(JSON.stringify(S.projects)),
-  addTicket(title,o={}){this._w();const p=(o.project&&S.projects.find(x=>x.name===o.project))||catchall();const t=newTicket(title,o);t.glow=true;p.tickets.push(t);save();render();return t.id},
+  addTicket(title,o={}){this._w();const p=(o.project&&S.projects.find(x=>x.name===o.project))||catchall();const t=newTicket(title,o);p.tickets.push(t);save();render();return t.id},
   moveTicket(id,projectIndex){this._w();const p=S.projects[projectIndex];if(!p)throw new Error("no such project");return move(id,p.id,"agent")},
-  check(id,i,v=true){this._w();const f=find(id);f.t.criteria[i].done=v;f.t.glow=true;save();render()},
-  setDone(id,v=true){this._w();const f=find(id);f.t.done=v;f.t.glow=true;save();render()},
-  attach(id,name,text){this._w();const f=find(id);f.t.artifacts.push({name,text});f.t.glow=true;save();render()}
+  check(id,i,v=true){this._w();const f=find(id);f.t.criteria[i].done=v;save();render()},
+  setDone(id,v=true){this._w();const f=find(id);f.t.done=v;save();render()},
+  attach(id,name,text){this._w();const f=find(id);f.t.artifacts.push({name,text});save();render()}
 };
 render();
 (async()=>{ /* server mode: only when served over http(s) by server/server.py */
