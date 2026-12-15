@@ -63,6 +63,8 @@ Run it in a terminal (`scripts/claude-route watch`) or as a user service: `deplo
 
 Every ticket has a **priority**: 0 hold, 1 low, 2 normal (the default), 3 high. Columns sort by priority, then due date. A ticket on hold is dimmed, is skipped by "select all", and is never handed to Claude: `get_selected` leaves it out and lists it under `held`. Over MCP, `add_ticket` and `update_ticket` take `priority` (0-3 or the words hold, low, normal, high).
 
+"Hide done" in the header hides the Done group in every column (remembered per browser; the Android app has an eye icon in its top bar).
+
 Two kinds: full tickets (category, due date, steps, artifacts) and simple ones (just a description). The top bar adds a simple task to the chosen project; each column has "+ Ticket" and "+ Simple". Enter accepts dialogs; Ctrl+Enter accepts from multi-line boxes. "Select for work" marks tickets for Claude to pick up.
 
 ## Planning chat (optional, off by default)

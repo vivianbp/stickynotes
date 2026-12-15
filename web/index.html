@@ -71,6 +71,7 @@ pre.md{white-space:pre-wrap;background:#161a24;border-radius:8px;padding:10px;ma
   <h1>🗒️ Sticky Notes <small id="sync" style="color:var(--mut);font-weight:400"></small></h1>
   <button id="selbtn" title="Pick tickets for Claude: then say &quot;work on selected&quot; or &quot;plan stickynotes&quot;">☑ Select for work</button>
   <button id="selclr" hidden>Clear selection</button>
+  <button id="donebtn" title="Hide or show finished tickets in every column (this browser only)">Hide done</button>
   <button id="agentbtn" title="Allow the agent API (window.stickynotes) to write">Agent write: off</button>
   <button id="files">📁 Files</button>
   <button id="exp">Export</button>
@@ -96,6 +97,7 @@ const store={
 };
 const newCatchall=()=>({id:uid(),name:"Catchall",desc:"Small one-off things.",catchall:true,tickets:[]});
 const firstLine=v=>String(v).split("\n")[0].trim().slice(0,80);
+const hideDone=()=>{try{return localStorage.getItem("sn.hidedone")==="1"}catch(e){return false}};
 const PRI=["hold","low","normal","high"];
 const newTicket=(title,o={})=>({pri:2,id:uid(),kind:o.kind==="simple"?"simple":"full",title,category:o.category||"",desc:o.desc||"",due:o.due||"",done:false,
   criteria:(o.criteria||[]).map(x=>({text:x,done:false})),artifacts:[],chat:[]});
@@ -156,6 +158,7 @@ function render(){
   const nsel=S.projects.reduce((n,p)=>n+p.tickets.filter(t=>t.sel).length,0),sb=$("#selbtn");
   sb.textContent=selMode?`✓ Done selecting (${nsel})`:"☑ Select for work"+(nsel?` (${nsel})`:"");sb.classList.toggle("on",selMode);
   $("#selclr").hidden=!(selMode&&nsel);document.body.classList.toggle("selecting",selMode);
+  const nd=S.projects.reduce((n,p)=>n+p.tickets.filter(t=>t.done).length,0),db=$("#donebtn");db.textContent=(hideDone()?"Show done":"Hide done")+(nd?` (${nd})`:"");db.classList.toggle("on",hideDone());
   const ab=$("#agentbtn");ab.textContent="Agent write: "+(S.agent?"on":"off");ab.classList.toggle("on",S.agent);
   const b=$("#board");const sx=b.scrollLeft;b.innerHTML="";
   S.projects.forEach(p=>{
@@ -173,7 +176,7 @@ function render(){
       ts.forEach(t=>cards.append(noteEl(t)));
     });
     if(simp.length){const g=document.createElement("div");g.className="grp";g.textContent="Simple · "+simp.length;cards.append(g);simp.forEach(t=>cards.append(noteEl(t)))}
-    if(dn.length){const g=document.createElement("div");g.className="grp";g.textContent="Done · "+dn.length;cards.append(g);dn.forEach(t=>cards.append(noteEl(t)))}
+    if(dn.length&&!hideDone()){const g=document.createElement("div");g.className="grp";g.textContent="Done · "+dn.length;cards.append(g);dn.forEach(t=>cards.append(noteEl(t)))}
     el.addEventListener("dragover",e=>{e.preventDefault();el.classList.add("over")});
     el.addEventListener("dragleave",()=>el.classList.remove("over"));
     el.addEventListener("drop",e=>{e.preventDefault();el.classList.remove("over");const id=e.dataTransfer.getData("text/plain");if(id)move(id,p.id,"user")});
@@ -314,6 +317,7 @@ function artEdit(t,i,back){
 /* ---- Header / project columns ---- */
 $("#selbtn").onclick=()=>{selMode=!selMode;render()};
 $("#selclr").onclick=()=>{S.projects.forEach(p=>p.tickets.forEach(t=>t.sel=false));save();render()};
+$("#donebtn").onclick=()=>{try{localStorage.setItem("sn.hidedone",hideDone()?"0":"1")}catch(e){}render()};
 $("#agentbtn").onclick=()=>{S.agent=!S.agent;save();render();toast("Agent write "+(S.agent?"enabled":"disabled"))};
 $("#files").onclick=()=>{const d=$("#dlg");const rows=S.projects.flatMap(p=>p.tickets.flatMap(t=>t.artifacts.map(a=>({p,t,a}))));
   d.innerHTML=`<b>Files</b><div style="margin:8px 0"><div class="row"><span style="flex:1">stickynotes.json</span></div>${rows.map(r=>`<div class="row"><span style="flex:1">${esc(r.p.name)}/${esc(r.a.name)} <small style="color:var(--mut)">· ${esc(r.t.title)}</small></span></div>`).join("")||'<small style="color:var(--mut)">No artifacts yet.</small>'}</div><div class="spread"><span></span><button class="pri" onclick="dlg.close()">Close</button></div>`;d.showModal()};
