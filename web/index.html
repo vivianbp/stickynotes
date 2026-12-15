@@ -72,6 +72,7 @@ pre.md{white-space:pre-wrap;background:#161a24;border-radius:8px;padding:10px;ma
   <button id="selbtn" title="Pick tickets for Claude: then say &quot;work on selected&quot; or &quot;plan stickynotes&quot;">☑ Select for work</button>
   <button id="selclr" hidden>Clear selection</button>
   <button id="donebtn" title="Hide or show finished tickets in every column (this browser only)">Hide done</button>
+  <button id="holdbtn" title="Hide or show tickets on hold (priority 0) in every column (this browser only)">Hide hold</button>
   <button id="agentbtn" title="Allow the agent API (window.stickynotes) to write">Agent write: off</button>
   <button id="files">📁 Files</button>
   <button id="exp">Export</button>
@@ -98,6 +99,7 @@ const store={
 const newCatchall=()=>({id:uid(),name:"Catchall",desc:"Small one-off things.",catchall:true,tickets:[]});
 const firstLine=v=>String(v).split("\n")[0].trim().slice(0,80);
 const hideDone=()=>{try{return localStorage.getItem("sn.hidedone")==="1"}catch(e){return false}};
+const hideHold=()=>{try{return localStorage.getItem("sn.hidehold")==="1"}catch(e){return false}};
 const PRI=["hold","low","normal","high"];
 const newTicket=(title,o={})=>({pri:2,id:uid(),kind:o.kind==="simple"?"simple":"full",title,category:o.category||"",desc:o.desc||"",due:o.due||"",done:false,
   criteria:(o.criteria||[]).map(x=>({text:x,done:false})),artifacts:[],chat:[]});
@@ -159,11 +161,12 @@ function render(){
   sb.textContent=selMode?`✓ Done selecting (${nsel})`:"☑ Select for work"+(nsel?` (${nsel})`:"");sb.classList.toggle("on",selMode);
   $("#selclr").hidden=!(selMode&&nsel);document.body.classList.toggle("selecting",selMode);
   const nd=S.projects.reduce((n,p)=>n+p.tickets.filter(t=>t.done).length,0),db=$("#donebtn");db.textContent=(hideDone()?"Show done":"Hide done")+(nd?` (${nd})`:"");db.classList.toggle("on",hideDone());
+  const nh=S.projects.reduce((n,p)=>n+p.tickets.filter(t=>!t.done&&t.pri===0).length,0),hb=$("#holdbtn");hb.textContent=(hideHold()?"Show hold":"Hide hold")+(nh?` (${nh})`:"");hb.classList.toggle("on",hideHold());
   const ab=$("#agentbtn");ab.textContent="Agent write: "+(S.agent?"on":"off");ab.classList.toggle("on",S.agent);
   const b=$("#board");const sx=b.scrollLeft;b.innerHTML="";
   S.projects.forEach(p=>{
     const el=document.createElement("section");el.className="col";el.dataset.id=p.id;
-    const open=p.tickets.filter(t=>!t.done).sort((a,b)=>(b.pri-a.pri)||(a.due||"9999").localeCompare(b.due||"9999")),dn=p.tickets.filter(t=>t.done);
+    const open=p.tickets.filter(t=>!t.done&&!(hideHold()&&t.pri===0)).sort((a,b)=>(b.pri-a.pri)||(a.due||"9999").localeCompare(b.due||"9999")),dn=p.tickets.filter(t=>t.done);
     el.innerHTML=`<div class="colh"><div class="t"><span>${esc(p.name)} <small style="color:var(--mut)">${open.length}</small></span><span class="acts"><button class="run" data-run="${p.id}" title="Send 'work on selected' for this project to its Claude (tmux)">▶</button><button data-edit="${p.id}">⋯</button></span></div>${p.desc?`<div class="d">${esc(p.desc)}</div>`:""}</div><div class="cards"></div><div class="addrow"><button data-add="${p.id}">+ Ticket</button><button data-add="${p.id}" data-simple="1" title="A note with only a description">+ Simple</button></div>`;
     el.querySelector(".colh").onclick=e=>{if(!selMode||e.target.closest("[data-edit],[data-run]"))return;  // select mode: the header (de)selects all open tickets (not the ones on hold)
       const w=open.filter(t=>t.pri>0),all=w.length&&w.every(t=>t.sel);w.forEach(t=>t.sel=!all);save();render()};
@@ -318,6 +321,7 @@ function artEdit(t,i,back){
 $("#selbtn").onclick=()=>{selMode=!selMode;render()};
 $("#selclr").onclick=()=>{S.projects.forEach(p=>p.tickets.forEach(t=>t.sel=false));save();render()};
 $("#donebtn").onclick=()=>{try{localStorage.setItem("sn.hidedone",hideDone()?"0":"1")}catch(e){}render()};
+$("#holdbtn").onclick=()=>{try{localStorage.setItem("sn.hidehold",hideHold()?"0":"1")}catch(e){}render()};
 $("#agentbtn").onclick=()=>{S.agent=!S.agent;save();render();toast("Agent write "+(S.agent?"enabled":"disabled"))};
 $("#files").onclick=()=>{const d=$("#dlg");const rows=S.projects.flatMap(p=>p.tickets.flatMap(t=>t.artifacts.map(a=>({p,t,a}))));
   d.innerHTML=`<b>Files</b><div style="margin:8px 0"><div class="row"><span style="flex:1">stickynotes.json</span></div>${rows.map(r=>`<div class="row"><span style="flex:1">${esc(r.p.name)}/${esc(r.a.name)} <small style="color:var(--mut)">· ${esc(r.t.title)}</small></span></div>`).join("")||'<small style="color:var(--mut)">No artifacts yet.</small>'}</div><div class="spread"><span></span><button class="pri" onclick="dlg.close()">Close</button></div>`;d.showModal()};
@@ -343,7 +347,9 @@ document.addEventListener("click",e=>{const rn=e.target.closest("[data-run]");if
   const a=e.target.closest("[data-add]"),h=e.target.closest("[data-edit]");
   if(a){const p=S.projects.find(c=>c.id===a.dataset.add);const t=a.dataset.simple?newTicket("New task",{kind:"simple"}):newTicket("New ticket");p.tickets.push(t);save();render();openTicket(t.id,"details")}
   if(h){const p=S.projects.find(c=>c.id===h.dataset.edit);const d=$("#dlg");
-    d.innerHTML=`<label>Project name</label><input id="cn" value="${esc(p.name)}"><label>Description (context the planner sees)</label><textarea id="cd">${esc(p.desc)}</textarea><div class="spread">${p.catchall?"<span></span>":'<button id="cdel">Delete project</button>'}<span><button onclick="dismiss()">Cancel</button> <button class="pri" id="cok" data-enter>Save</button></span></div>`;
+    d.innerHTML=`<label>Project name</label><input id="cn" value="${esc(p.name)}"><label>Description (context the planner sees)</label><textarea id="cd">${esc(p.desc)}</textarea><label>Position</label><div class="row"><button id="cl" title="Move this column left">◀ Move left</button><button id="cr" title="Move this column right">Move right ▶</button></div><div class="spread">${p.catchall?"<span></span>":'<button id="cdel">Delete project</button>'}<span><button onclick="dismiss()">Cancel</button> <button class="pri" id="cok" data-enter>Save</button></span></div>`;
+    const mv=k=>{const i=S.projects.indexOf(p),j=i+k;if(j<0||j>=S.projects.length)return;S.projects.splice(i,1);S.projects.splice(j,0,p);save();render();toast("Moved "+(k<0?"left":"right"))};
+    d.querySelector("#cl").onclick=()=>mv(-1);d.querySelector("#cr").onclick=()=>mv(1);
     d.querySelector("#cok").onclick=()=>{p.name=d.querySelector("#cn").value.trim()||"Project";p.desc=d.querySelector("#cd").value;save();d.close();render()};
     const del=d.querySelector("#cdel");if(del)del.onclick=()=>{const go=()=>{S.projects.splice(S.projects.indexOf(p),1);catchall().tickets.push(...p.tickets);save();render()};if(p.tickets.length)sure("Its tickets move to Catchall.",go);else{d.close();go()}};
     d.showModal()}
