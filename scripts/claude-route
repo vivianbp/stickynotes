@@ -144,7 +144,10 @@ def watch(opts):
             for r in api("/api/execute?watch=1")["requests"]:
                 if r["status"] != "queued":
                     continue
-                text = f"{WORK_TEXT}: {r['n']} selected ticket{'s' if r['n'] != 1 else ''} in {r['name']}"
+                if r.get("ticket"):  # "Work on now": one ticket only (id is the server's own, the title is shown for the human)
+                    text = f"{WORK_TEXT}: only ticket {re.sub(r'[^A-Za-z0-9_-]', '', str(r['ticket']))} in {r['name']} (Work on now)"
+                else:
+                    text = f"{WORK_TEXT}: {r['n']} selected ticket{'s' if r['n'] != 1 else ''} in {r['name']}"
                 res = deliver(m, r["name"], text, ["--start", *([] if "--dry-run" not in opts else ["--dry-run"])])
                 first.setdefault(r["id"], time.time())
                 if "sent to window" in res:

@@ -273,7 +273,10 @@ def t_get_selected(st, a):
     def go(b):
         want = (a.get("project") or "").strip().casefold()
         mine = lambda p: not want or want in (p["name"].casefold(), p["id"].casefold())
-        picked = [(p, t) for p in b["projects"] if mine(p) for t in p["tickets"] if t["sel"]]
+        one = (a.get("ticket") or "").strip()  # "Work on now": just this ticket, selected or not
+        picked = [(p, t) for p in b["projects"] if mine(p) for t in p["tickets"] if (t["id"] == one if one else t["sel"])]
+        if one:
+            picked = [x for x in picked if not x[1]["done"]]
         # Priority 0 = on hold: never handed out. The rest come highest priority first, then by due date.
         held = [{"id": t["id"], "title": t["title"], "project": p["name"]} for p, t in picked if t["pri"] == 0]
         picked = sorted((x for x in picked if x[1]["pri"] > 0), key=lambda x: (-x[1]["pri"], x[1]["due"] or "9999"))
@@ -282,7 +285,7 @@ def t_get_selected(st, a):
         other = {}
         for p in b["projects"]:
             if not mine(p):
-                n = sum(1 for t in p["tickets"] if t["sel"] and t["pri"] > 0)
+                n = 0 if one else sum(1 for t in p["tickets"] if t["sel"] and t["pri"] > 0)
                 if n:
                     other[p["name"]] = n
         note = "" if rows else ("Everything selected is on hold (priority 0), so there is nothing to work on." if held else "Nothing is selected for this project." if want and other else "Nothing is selected. Ask the user to press 'Select for work' on the board and pick tickets.")
@@ -429,7 +432,7 @@ TOOLS = {
     "add_project": (t_add_project, "Create a new project column.", schema({"name": STR, "description": STR}, ["name"])),
     "get_selected": (t_get_selected, "The tickets the user picked with 'Select for work' on the board, in full (steps, artifacts, project description). "
                      "Call this first when the user says 'work on selected (from kanban / stickynotes)' (purpose=work) or 'plan selected' / 'plan stickynotes' (purpose=plan), "
-                     "then follow the returned instructions.", schema({"purpose": {"type": "string", "enum": ["work", "plan"]}, "project": {"type": "string", "description": "Only this project's selected tickets (name or id). Pass the project this session's folder belongs to: `claude-route whoami`."}})),
+                     "then follow the returned instructions.", schema({"purpose": {"type": "string", "enum": ["work", "plan"]}, "project": {"type": "string", "description": "Only this project's selected tickets (name or id). Pass the project this session's folder belongs to: `claude-route whoami`."}, "ticket": {"type": "string", "description": "Only this one ticket (id), selected or not: used when the user sent 'Work on now' for a single ticket."}})),
     "select_tickets": (t_select, "Select or unselect tickets for work (selected defaults to true), or clear_all. Unselect a ticket once its work is finished.",
                        schema({"ids": {"type": "array", "items": ID}, "selected": {"type": "boolean"}, "clear_all": {"type": "boolean"}})),
 }
@@ -449,7 +452,7 @@ PROMPTS = {
 }
 
 WORK = """Work on the tickets I selected on my sticky-notes board.
-1. Find out which project this session owns: run `~/projects/stickynotes/scripts/claude-route whoami` (prints the board project for the current folder; empty = this folder isn't mapped). If it prints a project, call get_selected with purpose=work and project=<that name>: only that project's tickets are yours. Tickets of other projects belong to the Claude running in their own tmux window; the answer lists them under other_projects. Leave them alone and mention them in your report (the user can hand them over with `claude-route dispatch`). If nothing is printed, call get_selected without project. If nothing is selected, tell me and stop.
+1. Find out which project this session owns: run `~/projects/stickynotes/scripts/claude-route whoami` (prints the board project for the current folder; empty = this folder isn't mapped). If it prints a project, call get_selected with purpose=work and project=<that name>: only that project's tickets are yours. Tickets of other projects belong to the Claude running in their own tmux window; the answer lists them under other_projects. Leave them alone and mention them in your report (the user can hand them over with `claude-route dispatch`). If nothing is printed, call get_selected without project. If my message names one ticket id ("Work on now"), call get_selected with purpose=work and ticket=<id> instead and work on that ticket only. If nothing is selected, tell me and stop.
 2. Say in a few lines what you'll do, in what order. Work out the project's folder (the map: `claude-route map`; usually ~/projects/<name>) and follow its CLAUDE.md.
 3. Save tokens: hand small, self-contained subtasks (finding where something is used, running or fixing tests, mechanical edits across files, drafting docs or summaries, reading logs) to a Sonnet subagent: Agent tool with model "sonnet", giving it the exact task, the files and what to report back. Keep planning, design decisions, anything risky and the review of its output in this session. Check what it returns before relying on it, and note in log_to_ticket which subtasks went to Sonnet.
 4. Work through the tickets in the order given (highest priority first; priority 3 high, 2 normal, 1 low; priority 0 = on hold, those are never included, only listed under `held`: leave them alone). As each step is done, check_step it. When a ticket is finished: update_ticket done=true, log_to_ticket a one-line summary of what changed, and select_tickets selected=false.
@@ -561,13 +564,14 @@ class ExecQueue:
             if i["status"] == "queued" and now - i["ts"] > self.TTL:
                 i["status"], i["msg"] = "expired", "No dispatcher picked this up (is `claude-route watch` running?)"
 
-    def add(self, pid, name, n):
+    def add(self, pid, name, n, ticket=None):
         with self.lock:
             self._expire()
             for i in self.items:
-                if i["project"] == pid and i["status"] == "queued":
+                if i["project"] == pid and i["status"] == "queued" and i.get("ticket") == (ticket["id"] if ticket else None):
                     return i
-            i = {"id": uid(), "project": pid, "name": name, "n": n, "ts": time.time(), "status": "queued", "msg": ""}
+            i = {"id": uid(), "project": pid, "name": name, "n": n, "ts": time.time(), "status": "queued", "msg": "",
+                 **({"ticket": ticket["id"], "title": ticket["title"]} if ticket else {})}
             self.items = (self.items + [i])[-30:]
             return i
 
@@ -651,7 +655,9 @@ def make_handler(store, allowed_hosts, allowed_nets=(), ai=None):
         def execute(self):
             """POST /api/execute {project}: queue 'work on the selected tickets of this project' for the host's claude-route watch."""
             try:
-                want = str(json.loads(self.body())["project"]).strip().casefold()
+                req = json.loads(self.body())
+                want = str(req["project"]).strip().casefold()
+                one = str(req.get("ticket") or "").strip()
             except Exception:
                 return self.send(400, {"error": "expected {project}"})
 
@@ -659,13 +665,16 @@ def make_handler(store, allowed_hosts, allowed_nets=(), ai=None):
                 p = next((p for p in b["projects"] if want in (p["id"].casefold(), p["name"].casefold())), None)
                 if not p:
                     return None, 0
-                return p, sum(1 for t in p["tickets"] if t["sel"] and not t["done"] and t["pri"] > 0)
-            p, n = store.read(go)
+                if one:  # "Work on now": this one ticket, whether or not it is selected
+                    t = next((t for t in p["tickets"] if t["id"] == one), None)
+                    return (p, 1, {"id": t["id"], "title": t["title"]}) if t and not t["done"] and t["pri"] > 0 else (p, 0, None)
+                return p, sum(1 for t in p["tickets"] if t["sel"] and not t["done"] and t["pri"] > 0), None
+            p, n, tk = store.read(go)
             if not p:
                 return self.send(404, {"error": "no such project"})
             if not n:
-                return self.send(409, {"error": "Nothing to work on: select tickets in this project first (priority 0 tickets are skipped)."})
-            item = EXEC.add(p["id"], p["name"], n)
+                return self.send(409, {"error": "Nothing to work on: " + ("that ticket is done, on hold or gone." if one else "select tickets in this project first (priority 0 tickets are skipped).")})
+            item = EXEC.add(p["id"], p["name"], n, tk)
             self.send(200, {"request": item, **{k: v for k, v in EXEC.view().items() if k == "watcher_age"}})
 
         def do_GET(self):

@@ -291,13 +291,11 @@ function openTicket(id,tab){
 /* Enter in a single-line field (or Ctrl/Cmd+Enter in a textarea) clicks the dialog's [data-enter] button. */
 /* ---- Right-click menu on tickets: quick actions without opening the dialog ---- */
 function closeMenu(){const m=$("#cmenu");if(m)m.remove()}
-async function workNow(t){
+function workNow(t){  // just this ticket: nothing gets (de)selected, the request names the ticket
   const f=find(t.id);if(!f)return;
   if(t.pri===0){toast("On hold: set a priority first");return}
   if(t.done){toast("Already done: reopen it first");return}
-  t.sel=true;save();render();
-  if(remote){clearTimeout(pushT);while(pushing)await new Promise(z=>setTimeout(z,50));await push()}
-  runProject(f.p.id)
+  runProject(f.p.id,t.id)
 }
 function ticketMenu(e,t){
   e.preventDefault();closeMenu();
@@ -397,13 +395,13 @@ $("#exp").onclick=()=>{const d=$("#dlg");d.innerHTML=`<label>Board JSON (stickyn
 $("#imp").onclick=()=>{const d=$("#dlg");d.innerHTML=`<label>Paste board JSON (current or older format), or choose a file</label><textarea id="im" style="min-height:200px"></textarea><input id="imf" type="file" accept=".json,application/json"><div class="spread"><button onclick="dismiss()">Cancel</button><button class="pri" id="imgo" data-enter>Import (replaces board)</button></div>`;
   d.querySelector("#imf").onchange=async e=>{const f=e.target.files[0];if(f)d.querySelector("#im").value=await f.text()};
   d.querySelector("#imgo").onclick=()=>{try{const j=JSON.parse(d.querySelector("#im").value);if(!j.projects||!j.projects.length)throw 0;S=norm(migrate(j));save();d.close();render();toast("Imported")}catch(_){toast("Not a valid board file")}};d.showModal()};
-async function runProject(pid){
+async function runProject(pid,ticket){
   const p=S.projects.find(c=>c.id===pid);if(!p)return;
   if(!remote){toast("Needs the server (open the page from it)");return}
-  const n=p.tickets.filter(t=>t.sel&&!t.done&&t.pri>0).length;
+  const n=ticket?1:p.tickets.filter(t=>t.sel&&!t.done&&t.pri>0).length;
   if(!n){toast("Select tickets in "+p.name+" first (☑ Select for work)");return}
   try{
-    const r=await fetch("/api/execute",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({project:pid})}),j=await r.json();
+    const r=await fetch("/api/execute",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(ticket?{project:pid,ticket}:{project:pid})}),j=await r.json();
     if(!r.ok){toast(j.error||"Could not send",4000);return}
     toast(j.watcher_age==null||j.watcher_age>20?"Queued — but no dispatcher is running (claude-route watch)":"Sending to "+p.name+"'s Claude…");
     for(let i=0;i<20;i++){await new Promise(z=>setTimeout(z,1000));const v=await(await fetch("/api/execute")).json(),q=v.requests.find(x=>x.id===j.request.id);
