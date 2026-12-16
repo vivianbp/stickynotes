@@ -4,3 +4,6 @@ CLAUDE.md
 .claude/
 *.bak
 .update.lock
+tmux/.leak-patterns
+board*.json
+*.tmp

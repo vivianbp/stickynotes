@@ -1,38 +1,139 @@
 # Sticky Notes
 
-A planning board for any kind of work: **one column per project** (plus a permanent Catchall), each holding tickets with steps, due dates and artifacts. It is one HTML page plus a small Python server that stores the board, syncs open pages, and exposes it to Claude over MCP.
+A planning board for your own work, and for an AI agent that works alongside you. You get **one column per project** (plus a permanent Catchall for small one-offs). Each project holds tickets with steps, due dates, priorities and notes. It is a single web page plus a small Python server, so it runs on a home server, a laptop or a Raspberry Pi. An AI agent such as Claude Code can read the board over MCP and pick up the tickets you select.
 
-- `web/index.html` is the whole app: HTML, CSS and JS in one file, no build step, no dependencies. Open it directly (the board then lives in the browser only) or let the server serve it.
-- `server/server.py` is the whole backend (Python standard library only): the board at `/api/board`, an MCP endpoint at `/mcp`, and an optional proxy to a local Ollama at `/ai/`.
-- `Dockerfile` + `compose.yml` run it in Docker.
+![The board](docs/screenshots/web-board.png)
 
-Inspired by [Nitepone/agent-stickynotes](https://github.com/Nitepone/agent-stickynotes); this is an independent implementation with no shared code.
+(All screenshots show made-up demo data.)
 
-## Run it
+## Why
 
-    python3 server/server.py          # http://127.0.0.1:8787/  (board in ~/.local/share/stickynotes/board.json)
+Most task boards are built for teams, and most agent tools keep their to-do list inside a chat that disappears. This one is the planning board you use yourself: you drop ideas and chores into projects, tick steps, set due dates and priorities. When you want help, you select a few tickets and tell your agent "work on selected". The agent reads exactly those tickets, does the work, ticks the steps and writes what it did back into the ticket. You stay in control: tickets on hold are never touched, and "plan first" tickets wait for your approval before anything is done.
 
-or with Docker:
+## Features
 
-    cp .env.example .env              # then edit it (see below)
+**Columns per project, tickets that hold what you need.** A ticket has a title, category, due date, description, checkable steps and text artifacts (notes, drafts, specs). Full tickets sort by priority and then due date; overdue dates show in red. Done tickets drop into a Done group at the bottom.
+
+![A ticket](docs/screenshots/web-ticket.png)
+
+*A full ticket: category, due date, priority, steps and an attached artifact.*
+
+- **Categories.** A dropdown with twelve built-in categories (feature, fix, idea, test, release, ops, research, decision, security, content, docs, personal), each with its own note colour, plus any custom category you type.
+- **Priorities.** Hold (0), low (1), normal (2, the default) or high (3). A ticket on hold is dimmed, skipped by "select all" and never handed to the agent.
+- **Simple notes.** A one-line (or one-paragraph) note with no extra fields, for quick things. Expand it to a full ticket later.
+- **Hide done / Hide hold.** Header buttons that tidy the columns (remembered per browser).
+- **Reorder projects** with the project's ⋯ dialog (Move left / Move right).
+
+**Select for work, then press play.** Use "Select for work" in the header to pick notes (click a column header to pick all its open tickets). "work on selected" in your agent session then handles exactly those. Each column's ▶ button asks the agent that owns that project to start (see "Claude in tmux" below).
+
+![Selecting tickets](docs/screenshots/web-select.png)
+
+*Select-for-work mode: the picked notes have a blue outline.*
+
+**Right-click menu and "Work on now".** Right-click a ticket (long-press in the Android app) to hand just that ticket to the agent, mark it done, select it, duplicate it, change its priority or mode, move it to another project or delete it.
+
+![Ticket menu](docs/screenshots/web-menu.png)
+
+*The ticket menu.*
+
+**Plan first or auto.** Each ticket has a mode. In **auto** the agent just does the work. In **plan first** it writes a plan instead: it reads the project, updates the description and steps, attaches a `plan.md`, marks the plan "ready" and unselects the ticket. You review the plan, edit it if you like, and press **Execute plan**; then the ticket is handed to the agent again to carry it out. "Plan again" throws the plan away.
+
+![A plan-first ticket with a ready plan](docs/screenshots/web-plan.png)
+
+*A plan-first ticket whose plan is ready for review.*
+
+**Run fully in a subagent.** A per-ticket option (Off, Sonnet or Haiku) for work that does not need the main session's context. The agent is told to hand the whole ticket to a fresh subagent of that model with a self-contained brief, then check the result and log the details in the ticket. This saves tokens on mechanical jobs.
+
+**Planning chat (optional, off by default).** A per-ticket chat with an LLM that can draft and refine tickets. Turn it on under the settings (gear icon). It uses Claude when the page is hosted inside Claude, a local Ollama server behind the server's `/ai/` proxy if you configure one, or an Anthropic API key you paste into the settings (kept in the browser only, sent only to api.anthropic.com). Most people will not need it: the main way to use AI here is the agent connecting over MCP.
+
+## Quick start
+
+You need Python 3 for a bare run, or Docker with the compose plugin.
+
+**Plain Python** (standard library only, nothing to install):
+
+    git clone https://github.com/vivianbp/stickynotes.git
+    cd stickynotes
+    python3 server/server.py
+
+Open http://127.0.0.1:8787/. The board is stored in `~/.local/share/stickynotes/board.json` (or the file named by `$STICKY_DATA` / `--data`). Options: `--port` (default 8787), `--data`, `--host` (default 127.0.0.1) and the allow-list flags described under Security.
+
+**Docker:**
+
+    cp .env.example .env              # then edit it, see Configuration below
     mkdir -p ~/.local/share/stickynotes
     docker compose up -d --build
 
-Then add it to Claude Code: `claude mcp add --transport http stickynotes http://127.0.0.1:8787/mcp`, and say "go over my tasks" or "work on selected (from kanban)".
+The container is called `stickynotes`, restarts unless stopped, and keeps the board in the same `~/.local/share/stickynotes` folder on the host. Open http://127.0.0.1:8787/ (or whatever `STICKY_PUBLISH` says). After changing `server/` or `web/`, run `docker compose up -d --build` again.
 
-### Settings (`.env`, see `.env.example`)
+**Without a server at all:** open `web/index.html` directly in a browser (`file://`). The page works on its own and keeps the board in the browser's localStorage. You lose MCP, multi-device sync and the ▶ buttons. Export / Import in the page backs up or moves a board as a JSON file.
 
-- `STICKY_PUBLISH`: where the host publishes the port. `127.0.0.1:8787` keeps it on this machine; `0.0.0.0:8787` opens it to your network.
-- `STICKY_ALLOW_FROM`: client addresses that may connect. Keep `172.31.87.0/24` (the compose network) and add your LAN, e.g. `192.168.1.0/24`.
-- `STICKY_ALLOW_HOST`: extra `Host` names to accept, e.g. `myserver,myserver.lan,192.168.1.10`.
-- `STICKY_UID` / `STICKY_GID`: the user the container runs as; match `id -u` and `id -g`.
-- `STICKY_AI_UPSTREAM`, `STICKY_AI_MODEL`, `STICKY_AI_THINK`, `STICKY_AI_UI`: optional local-AI planning chat through an Ollama server. The page only shows the local-AI option when `STICKY_AI_UPSTREAM` is set. For an Ollama on the same machine use `http://host.docker.internal:11434` (not `localhost`, which is the container itself) and start Ollama with `OLLAMA_HOST=0.0.0.0`; then `docker compose up -d` to recreate the container, `ollama pull <model>`, and tick "Planning chat" in ⚙.
+When the page is served by the server, every open page and the Android app share one board; a page polls for changes every few seconds. If the server's board moved on while you were editing (Claude logged to a ticket, another device saved), the page keeps what you changed, field by field, and takes the rest from the server, so neither side's edits are lost.
 
-**There is no login.** The server only answers loopback, the compose network and the addresses in `STICKY_ALLOW_FROM`, and only for allowed `Host` names. Do not put it on the open internet without something in front of it that does authentication.
+## Connect Claude Code
 
-## Keep it up to date
+Add the server as an MCP server:
 
-On the other machine, clone the repo and start it once as above. Then `scripts/update.sh` does the updating: it fetches `origin`, and only if there is something new it fast-forwards the clone and runs `docker compose up -d --build`. It does nothing when already current, and refuses to run over local commits. Your board and `.env` are not in the repo, so updates never touch them.
+    claude mcp add --transport http stickynotes http://localhost:8787/mcp
+
+Then, in a Claude Code session:
+
+- **"work on selected (from kanban)"** calls `get_selected` with `purpose: work`. It returns the tickets you picked (never ones on hold) plus instructions: do the work, tick steps, attach artifacts, log what happened, then mark the ticket done. Plan-first tickets get a plan written instead; subagent tickets are handed to a subagent.
+- **"plan stickynotes"** (or "plan selected") calls `get_selected` with `purpose: plan` and asks the agent to turn rough tickets into proper ones with a description, steps and a category.
+- **"go over my tasks"** lets it read the board (`list_projects`, `list_tickets`).
+
+`get_selected` also takes `project` (return only that project's tickets) and `ticket` (just that one ticket, selected or not; this is what "Work on now" uses).
+
+The MCP tools: `list_projects`, `list_tickets`, `get_ticket`, `add_ticket`, `update_ticket`, `check_step`, `move_ticket`, `attach_artifact`, `log_to_ticket`, `add_project`, `select_tickets` and `get_selected`. `add_ticket` and `update_ticket` accept `priority` (0-3 or hold, low, normal, high), `mode` (auto or plan), `plan_state`, `subagent` (sonnet, haiku or off), `category`, `due` and `steps`. The endpoint is plain JSON-RPC over HTTP (POST `/mcp`), so any MCP client that supports streamable HTTP can use it.
+
+## Security
+
+**There is no login.** The server is meant for your own machine or home network:
+
+- It binds to 127.0.0.1 by default and rejects non-local `Host` and `Origin` headers (a DNS-rebinding guard).
+- Binding to another address is refused unless you also say which clients may connect (`--allow-from IP[/CIDR]`, repeatable, or `STICKY_ALLOW_FROM`). Loopback and those addresses are answered; everything else gets 403.
+- To reach it by a name other than localhost, add that name with `--allow-host` / `STICKY_ALLOW_HOST`.
+
+Anyone who can reach the server can read and edit the whole board, and can trigger the ▶ buttons. Do not put it on the open internet. If you expose it beyond your LAN, put a reverse proxy with authentication (or a VPN / SSH tunnel) in front of it.
+
+## Configuration
+
+Settings for the Docker setup live in `.env` (git-ignored; copy `.env.example`). The server reads the same variables when run directly, as defaults for its flags. Lists are comma- or space-separated.
+
+| Variable | Meaning |
+|---|---|
+| `STICKY_PUBLISH` | Host address and port the container is published on. `127.0.0.1:8787` keeps it on this machine; `0.0.0.0:8787` opens it to your network. Docker only. |
+| `STICKY_ALLOW_FROM` | Client addresses allowed to connect. Keep `172.31.87.0/24` (the compose network, so the Docker gateway works) and add your LAN, e.g. `192.168.1.0/24`. |
+| `STICKY_ALLOW_HOST` | Extra `Host` names to accept, e.g. `myserver,myserver.lan,192.168.1.10`. localhost and 127.0.0.1 always work. |
+| `STICKY_UID` / `STICKY_GID` | User the container runs as and which owns the board folder; match `id -u` and `id -g`. |
+| `STICKY_DATA` | Path of the board file (bare run; the container always uses its bind-mounted `/data`). |
+| `STICKY_PORT`, `STICKY_HOST` | Port and bind address of a bare run (compose sets the host to 0.0.0.0 inside the container). |
+| `STICKY_AI_UPSTREAM` | Optional. An Ollama or OpenAI-compatible server to proxy under `/ai/`. For an Ollama on the same machine use `http://host.docker.internal:11434` (not `localhost`, which would be the container itself) and start Ollama with `OLLAMA_HOST=0.0.0.0`. Off when empty. |
+| `STICKY_AI_MODEL` | Default model name for the planning chat (else the upstream's first model). |
+| `STICKY_AI_THINK` | `1` lets the model "think" by default (a per-browser setting overrides it). |
+| `STICKY_AI_UI` | A link to the AI server's own web UI, shown in the settings. |
+
+To use a local model: set `STICKY_AI_UPSTREAM`, run `docker compose up -d` to recreate the container, `ollama pull <model>`, and tick "Planning chat" in the settings. The proxy forwards only chat completions, the model list and version calls (no pull or delete) and sits behind the same client guard as the board.
+
+## Android app
+
+A native Android client exists (offline-first, with a quick tour behind the "?" button, dictation, and the same priorities, modes, plan-first flow, ticket menu and ▶ button). It is **not part of this repository**; it lives in a separate project and there is no public download yet. It talks to this server's `/api/board`, so any server you run here works with it. The screenshots below are from it.
+
+| Board | Ticket menu | Ticket | Quick tour |
+|---|---|---|---|
+| ![Android board](docs/screenshots/android-board.png) | ![Android menu](docs/screenshots/android-menu.png) | ![Android ticket](docs/screenshots/android-ticket.png) | ![Android tour](docs/screenshots/android-tour.png) |
+
+If you write your own client, the board is one JSON document at `GET/PUT /api/board`: `PUT {rev, board}` returns 409 plus the current board when `rev` is stale, and `GET /api/board?since=<rev>` answers `{unchanged: true}` cheaply. Keep unknown ticket fields when you write it back.
+
+## Claude in tmux (optional)
+
+If you run Claude Code in tmux with one window per project folder, the board can start work for you. Pressing a column's ▶ button, or "Work on now" in the ticket menu, only queues a request on the server (it often runs in Docker and cannot reach your tmux). A small watcher on the host, `claude-route watch`, polls that queue and types the fixed work prompt into the window of the Claude that owns the project, starting the window if needed. A busy Claude keeps the request queued for up to two minutes, and requests expire after ten. Without the watcher the buttons say "no dispatcher is running".
+
+Setup, the project-to-folder map, the zsh helpers and the systemd units are described in [tmux/docs/claude-tmux.md](tmux/docs/claude-tmux.md). `tmux/install.sh` installs the pieces on a non-NixOS machine and `tmux/test.sh` runs their tests against a throwaway tmux server. Skip all of this if you use a single Claude session: "work on selected" works without it.
+
+## Keeping it up to date
+
+On the machine that runs it, clone the repo and start it once as above. Then `scripts/update.sh` does the updating: it fetches `origin`, and only if there is something new it fast-forwards the clone and runs `docker compose up -d --build`. It does nothing when already current, and refuses to run over local commits. Your board and `.env` are not in the repo, so updates never touch them.
 
 Run it every 5 minutes with a systemd user timer:
 
@@ -45,38 +146,36 @@ Run it every 5 minutes with a systemd user timer:
 
 Or with cron: `*/5 * * * * /path/to/stickynotes/scripts/update.sh >> ~/stickynotes-update.log 2>&1`.
 
-For a private repo the clone needs read access (a deploy key or credential helper); for a public one `git clone https://…` is enough. Check what happened with `journalctl --user -u stickynotes-update`.
+For a private repo the clone needs read access (a deploy key or credential helper); for a public one `git clone https://...` is enough. Check what happened with `journalctl --user -u stickynotes-update`.
 
-## Claude over MCP
+## Version
 
-The MCP tools are `list_projects`, `list_tickets`, `get_ticket`, `add_ticket`, `update_ticket`, `check_step`, `move_ticket`, `attach_artifact`, `log_to_ticket`, `add_project`, `select_tickets` and `get_selected`. `get_selected` (with `purpose: work` or `plan`) returns the tickets marked with "Select for work" plus instructions for working on them; pass `project` to get only one project's tickets.
+`VERSION` holds the version number (semver; bump it when you ship). The server reports it, with the git commit it was built from, at `GET /api/version`, and the page shows it at the bottom of the settings, for example "Sticky Notes v0.1.0 · abc1234". `scripts/update.sh` passes the commit to the build (`STICKY_REV`, a compose build argument); a plain `docker compose up -d --build` shows the version only.
 
-### One Claude per project (optional, tmux)
+## Development
 
-`scripts/claude-route` sends selected tickets to the Claude that owns their project, assuming one tmux window per project folder. Its map of board project to folder lives in `~/.config/stickynotes/claude-map.json` (`claude-route sync` creates entries; set each `dir`). Commands: `map`, `whoami [dir]`, `sync`, `ensure`, `send <ticket-id>`, `dispatch`; `--dry-run` shows what would be typed, and it won't type into a window that looks busy unless you add `--force`. It needs `tmux` and a window layout like the one the script's header describes; skip it if you only use one Claude.
+- `web/index.html` is the entire page: HTML, CSS and JS in one file, no build step, no dependencies, no test suite, no linter. Edit it and reload.
+- `server/server.py` is the whole backend, Python standard library only: board storage (one JSON file, atomic writes, a revision counter), the MCP endpoint, the execute queue behind the ▶ buttons, and the optional `/ai/` proxy.
+- The ticket shape is normalised by `norm()` in both files. When you change it, change both, and keep unknown fields.
+- Test on a scratch port with a copy of a board, never your real one:
 
-**The ▶ button.** Each project column has a ▶ "Work on selected" button (the web page and the Android app). The server often runs in Docker and can't reach your tmux, so the button only queues a request (`POST /api/execute`). `claude-route watch` runs on the host, polls the queue every few seconds, types the work prompt into that project's window (starting the window if it isn't running) and reports back, so the page shows "✓ Sent". Without it running the button says "no dispatcher is running". It also adds new board projects to the map and starts their window; `--create-dirs` additionally makes `~/projects/<name>`. A busy Claude (one showing "esc to interrupt") keeps the request queued for up to two minutes. Requests older than ten minutes expire. The prompt text is fixed in `claude-route`; the page can only name a project, but anyone who may reach the server can trigger it, so keep to the access rules above.
+      python3 -I server/server.py --port 8798 --data /tmp/test-board.json
 
-Run it in a terminal (`scripts/claude-route watch`) or as a user service: `deploy/claude-route-watch.service` (set `PATH` for tmux, zsh and claude; `systemctl --user enable --now claude-route-watch`). The unit file has not been run under systemd yet.
+  Then open http://127.0.0.1:8798/ or POST JSON-RPC `tools/call` requests to `/mcp`.
 
-## Tickets
+Layout:
 
-Every ticket has a **priority**: 0 hold, 1 low, 2 normal (the default), 3 high. Columns sort by priority, then due date. A ticket on hold is dimmed, is skipped by "select all", and is never handed to Claude: `get_selected` leaves it out and lists it under `held`. Over MCP, `add_ticket` and `update_ticket` take `priority` (0-3 or the words hold, low, normal, high).
+    web/index.html        the page
+    server/server.py      server + MCP
+    Dockerfile, compose.yml, .env.example
+    VERSION
+    scripts/update.sh     pull and rebuild when origin has news
+    deploy/               systemd units for the update timer
+    tmux/                 optional Claude-in-tmux pieces (claude-route, zsh helpers, units, install and test scripts)
+    docs/                 notes and the screenshots used in this README
 
-**Run fully in a subagent** (a select in the ticket dialog: Off, Sonnet or Haiku; the same selector in the Android app; `subagent` in `add_ticket` / `update_ticket`) marks work that doesn't need the main session's context. When such a ticket is selected, the instructions from `get_selected` tell Claude to hand the whole ticket to a fresh subagent of that model with a self-contained brief instead of doing it itself, which saves tokens. Sonnet is for real work, Haiku for simple, mechanical tickets. The subagent has no board access, so Claude checks its result and writes the details (what was done, which model, files changed, test results, open questions) into the ticket's log.
+Inspired by [Nitepone/agent-stickynotes](https://github.com/Nitepone/agent-stickynotes); this is an independent implementation with no shared code.
 
-**Categories** are a dropdown in the ticket dialog: twelve built-ins (feature, fix, idea, test, release, ops, research, decision, security, content, docs, personal), each with its own fixed note color, then every other category already used on the board, then "Custom…" for a new one. Custom categories get a muted color from a separate palette, so they never look like a built-in; no category is light grey. The Android app has the same dropdown and the same colors.
+## Licence
 
-**Ticket menu:** right-click a ticket on the page (long-press it in the Android app) for quick actions without opening it: **Work on now** (sends just that ticket to its project's Claude, whether or not it is selected, and leaves the selection alone; not for tickets on hold or done), mark done or reopen, select or deselect for work, duplicate, expand a simple ticket, a Priority submenu, a Move to submenu and Delete (asks first). Under the hood Work on now is `POST /api/execute {project, ticket}`, and the typed message names the ticket id so `get_selected` is called with `ticket=<id>`; it needs a current `claude-route watch`. The watcher restarts itself when `scripts/claude-route` changes (after the file has settled and still compiles; a broken edit is ignored with a warning in its output; `--no-reload` turns it off), so after `git pull` it picks up the new script on its own. A watcher started before this existed has to be restarted by hand once.
-
-"Hide done" and "Hide hold" in the header hide the Done group and the tickets on hold in every column (remembered per browser; the Android app has a filter menu in its top bar). A project's ⋯ dialog has "Move left" and "Move right" to reorder the columns; the order is part of the board and syncs.
-
-Two kinds: full tickets (category, due date, steps, artifacts) and simple ones (just a description). The top bar adds a simple task to the chosen project; each column has "+ Ticket" and "+ Simple". Enter accepts dialogs; Ctrl+Enter accepts from multi-line boxes. "Select for work" marks tickets for Claude to pick up.
-
-## Planning chat (optional, off by default)
-
-Turn it on in ⚙ settings. It uses, in order: Claude when the page is hosted inside Claude, the local model behind `/ai/` if `STICKY_AI_UPSTREAM` is set, or an Anthropic API key you paste into ⚙ (stored in the browser only, sent only to api.anthropic.com).
-
-## Data
-
-The server keeps the board in one JSON file (`~/.local/share/stickynotes/board.json`, or `$STICKY_DATA`). Opened from `file://`, the board is stored in the browser instead. Export / Import in the page backs up or moves a board.
+There is no licence file yet, so all rights are reserved for now. Ask before reusing the code.

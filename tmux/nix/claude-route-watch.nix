@@ -1,6 +1,8 @@
 # claude-route-watch: serve the stickynotes board's ▶ buttons by typing each project's work prompt into its Claude (tmux window).
-# Copy to your NixOS config (e.g. misc/claude-route-watch.nix), import it in the host's modules, then set
+# Import this file in the host's modules (from a clone, or as a flake input pointing at this repo), then set
 #   services.claudeRouteWatch.enable = true;
+#   services.claudeRouteWatch.user = "<your user>";
+# Keep this module thin: logic lives in claude-route, which restarts itself when it changes, so editing it never needs a rebuild.
 # Run only one watcher: stop any hand-started `claude-route watch` first.
 { config, lib, pkgs, ... }:
 let
@@ -11,12 +13,11 @@ in
     enable = lib.mkEnableOption "the stickynotes claude-route watcher (user service)";
     user = lib.mkOption {
       type = lib.types.str;
-      default = "vboysepe";
-      description = "User whose tmux session and Claude windows are driven (lingering is enabled for them).";
+      description = "User whose tmux session and Claude windows are driven (lingering is enabled for them). Required.";
     };
     script = lib.mkOption {
       type = lib.types.str;
-      default = "%h/projects/stickynotes/scripts/claude-route";
+      default = "%h/projects/stickynotes/tmux/claude-route";
       description = "Path to claude-route (%h = the user's home).";
     };
     url = lib.mkOption {

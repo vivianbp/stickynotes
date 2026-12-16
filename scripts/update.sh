@@ -16,5 +16,5 @@ fi
 old=$(git rev-parse --short HEAD)
 git merge --ff-only --quiet "origin/$branch"   # refuses (and exits non-zero) if this clone has local commits
 echo "stickynotes: $old -> $(git rev-parse --short HEAD), rebuilding"
-docker compose up -d --build
+STICKY_REV=$(git rev-parse --short HEAD) docker compose up -d --build
 docker image prune -f >/dev/null

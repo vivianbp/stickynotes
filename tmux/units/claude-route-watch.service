@@ -1,0 +1,15 @@
+[Unit]
+Description=Stickynotes ▶ buttons: type each project's work prompt into its Claude (tmux window)
+After=claude-tmux-restore.service
+
+[Service]
+# Template: tmux/install.sh fills in the clone path, PATH (needs tmux, zsh, python3 and claude) and the board server URL.
+Environment="PATH=@PATH@"
+Environment="STICKY_URL=@URL@"
+ExecStart="@REPOQ@/tmux/claude-route" watch
+Restart=on-failure
+RestartSec=5
+KillMode=process
+
+[Install]
+WantedBy=default.target

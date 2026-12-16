@@ -1,0 +1,9 @@
+{
+  "session": "claude",
+  "_comment": "Board project name -> the folder whose Claude (tmux window, tagged @ccdir by `cc`) owns it. `dir` is the one that gets messages; `also` are other folders of the same project (so `claude-route whoami` works from them). dir null = no Claude window yet. Copy to ~/.config/stickynotes/claude-map.json and edit; `claude-route sync` adds board projects that are missing.",
+  "projects": {
+    "Catchall": {"dir": "/home/you/projects/catchall", "also": []},
+    "My app": {"dir": "/home/you/projects/my-app", "also": ["/home/you/projects/my-app-ios"]},
+    "Not started yet": {"dir": null, "also": []}
+  }
+}

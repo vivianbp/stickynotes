@@ -1,0 +1,15 @@
+[Unit]
+Description=Restore Claude Code tmux tabs
+ConditionPathExists=@REPO@/tmux/claude-tmux.zsh
+
+[Service]
+# Template: tmux/install.sh fills in the clone path and PATH. KillMode=process so the tmux server outlives this oneshot.
+Type=oneshot
+RemainAfterExit=yes
+KillMode=process
+Environment="PATH=@PATH@"
+ExecStart=/usr/bin/env zsh -c 'source "$$0" && ccall -d' "@REPOQ@/tmux/claude-tmux.zsh"
+ExecStop=/usr/bin/env zsh -c 'source "$$0" && cc-snapshot' "@REPOQ@/tmux/claude-tmux.zsh"
+
+[Install]
+WantedBy=default.target

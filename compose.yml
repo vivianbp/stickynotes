@@ -2,7 +2,10 @@
 # No auth: the server only answers loopback, the compose network and STICKY_ALLOW_FROM addresses, and only for allowed Host names.
 services:
   stickynotes:
-    build: .
+    build:
+      context: .
+      args:
+        STICKY_REV: "${STICKY_REV:-}"   # git commit shown in the page's settings (scripts/update.sh sets it)
     container_name: stickynotes
     restart: unless-stopped
     user: "${STICKY_UID:-1000}:${STICKY_GID:-100}"

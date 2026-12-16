@@ -29,7 +29,7 @@ Mapping:
 | Done | `percentComplete: 100` |
 
 - **Extra ticket fields:** add `planner_id` and an etag to the ticket. Both `norm()` copies (server.py and index.html) must keep them, like `app_id`, `num`, `created_at`, `updated_at`.
-- **Auth:** needs an Entra app registration; a work tenant may require admin consent. Simplest is delegated auth with a device-code login, refresh token stored on kerrigan.
+- **Auth:** needs an Entra app registration; a work tenant may require admin consent. Simplest is delegated auth with a device-code login, refresh token stored on the server.
 - **Sync:** one-way (board to Planner) is simple and safe. Two-way works by polling Planner with etags (no delta query exists). Change notifications need a public endpoint, so polling is the practical choice. Conflict rule: board wins.
 
 ## Recommendation
@@ -38,5 +38,5 @@ Start with outgoing Teams notifications plus a one-way push to Planner. Both are
 
 ## Open questions
 
-1. Is this for the work (UW) tenant? That decides whether the Entra app can be registered without an admin.
+1. Is this for a work tenant? That decides whether the Entra app can be registered without an admin.
 2. Should Planner mirror the board, or be a second place to edit tickets?

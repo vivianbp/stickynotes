@@ -1,0 +1,9 @@
+[Unit]
+Description=Hourly Claude tmux snapshot
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

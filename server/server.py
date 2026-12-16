@@ -12,7 +12,7 @@ One process, three jobs:
 The board lives in one JSON file (default ~/.local/share/stickynotes/board.json, or --data / $STICKY_DATA).
 Binds to 127.0.0.1 only and rejects foreign Host/Origin headers (DNS-rebinding guard).
 """
-import argparse, ipaddress, json, os, re, secrets, sys, threading, time, datetime, urllib.request, urllib.error
+import argparse, copy, ipaddress, json, os, re, secrets, shutil, sys, threading, time, datetime, urllib.request, urllib.error
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
@@ -27,6 +27,26 @@ def uid():
     return secrets.token_hex(4)
 
 
+def safe_id(v):
+    """Project and ticket ids end up in HTML attributes, data attributes and typed prompts: keep them to [A-Za-z0-9_-] (the page's norm() does the same)."""
+    i = re.sub(r"[^A-Za-z0-9_-]", "", v)[:40] if isinstance(v, str) else ""
+    return i or uid()
+
+
+def clean_text(v, n=120):
+    """Text that came from a client and may be shown to or typed into a terminal: no control characters, single spaces, capped."""
+    v = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+", " ", v if isinstance(v, str) else str(v))
+    return re.sub(r" {2,}", " ", v).strip()[:n]
+
+
+def str_or(v, default=""):
+    return v if isinstance(v, str) else default
+
+
+def dict_list(v):
+    return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
+
+
 def today():
     return datetime.date.today().isoformat()
 
@@ -39,6 +59,29 @@ PRI_NAMES = {0: "hold", 1: "low", 2: "normal", 3: "high"}
 
 
 SUB_MODELS = ("sonnet", "haiku")
+
+
+def version_info():
+    """{"version": "0.1.0", "rev": "abc1234"}: VERSION file next to server/ (bump it when you ship), rev = git commit baked in at build (STICKY_REV)."""
+    try:
+        ver = (Path(__file__).resolve().parent.parent / "VERSION").read_text().strip()
+    except OSError:
+        ver = ""
+    return {"version": ver or "dev", "rev": os.environ.get("STICKY_REV", "").strip()}
+
+
+def clamp_mode(v):
+    """Ticket mode: "" = auto (the session just does the work), "plan" = plan first and wait for my "Execute plan"."""
+    return "plan" if isinstance(v, str) and v.strip().casefold() == "plan" else ""
+
+
+PLAN_STATES = ("ready", "approved")
+
+
+def clamp_plan(v, mode):
+    """Plan state of a plan-mode ticket: "" = not planned yet, "ready" = plan written, waiting for me, "approved" = I pressed Execute plan."""
+    v = v.strip().casefold() if isinstance(v, str) else ""
+    return v if mode == "plan" and v in PLAN_STATES else ""
 
 
 def clamp_sub(v):
@@ -60,27 +103,35 @@ def norm(s):
     s["v"] = 2
     s["agent"] = bool(s.get("agent"))
     s["chat"] = bool(s.get("chat"))
-    if not isinstance(s.get("projects"), list):
-        s["projects"] = []
+    s["projects"] = dict_list(s.get("projects"))  # a malformed board (projects: [null]) is repaired, never an exception
     if not any(p.get("catchall") for p in s["projects"]):
         s["projects"].insert(0, new_catchall())
     for p in s["projects"]:
-        p.setdefault("id", uid())
-        p["desc"] = p.get("desc") or ""
-        p["tickets"] = p.get("tickets") or []
+        p["id"] = safe_id(p.get("id"))
+        p["name"] = str_or(p.get("name")) or "Project"
+        p["desc"] = str_or(p.get("desc"))
+        p["tickets"] = dict_list(p.get("tickets"))
         for t in p["tickets"]:
-            t.setdefault("id", uid())
-            t["title"] = t.get("title") or "Untitled"
-            t["category"] = t.get("category") or ""
-            t["desc"] = t.get("desc") or ""
-            t["due"] = t.get("due") or ""
+            t["id"] = safe_id(t.get("id"))
+            t["title"] = str_or(t.get("title")) or "Untitled"
+            t["category"] = str_or(t.get("category"))
+            t["desc"] = str_or(t.get("desc"))
+            t["due"] = str_or(t.get("due"))
             t["done"] = bool(t.get("done"))
-            t["criteria"] = t.get("criteria") or []
-            t["artifacts"] = t.get("artifacts") or []
-            t["chat"] = t.get("chat") or []
+            t["criteria"] = dict_list(t.get("criteria"))
+            for c in t["criteria"]:
+                c["text"] = str_or(c.get("text"))
+            t["artifacts"] = dict_list(t.get("artifacts"))
+            for a in t["artifacts"]:
+                a["name"], a["text"] = str_or(a.get("name")), str_or(a.get("text"))
+            t["chat"] = dict_list(t.get("chat"))
+            for m in t["chat"]:
+                m["role"], m["text"] = str_or(m.get("role")), str_or(m.get("text"))
             t["kind"] = "simple" if t.get("kind") == "simple" else "full"
             t["sel"] = bool(t.get("sel"))
             t["pri"] = clamp_pri(t.get("pri"))
+            t["mode"] = clamp_mode(t.get("mode"))  # "" auto, "plan" = plan first, then wait for "Execute plan"
+            t["plan"] = clamp_plan(t.get("plan"), t["mode"])  # "", "ready", "approved"
             t["sub"] = clamp_sub(t.get("sub"))  # "run fully in a subagent": "" off, "sonnet" or "haiku" = the model of the fresh subagent that does the whole ticket
             t.pop("glow", None)  # the "agent edited this" highlight was removed; drop old flags
     return s
@@ -92,17 +143,33 @@ class Store:
     def __init__(self, path):
         self.path = Path(path)
         self.lock = threading.RLock()
-        self.rev = 1
+        # Starts at the clock, not 1: after a restart (every update.sh rebuild) a page still holding an older revision must not
+        # find the counter back at a number it has seen, or its stale save would be accepted over newer edits.
+        self.rev = int(time.time() * 1000)
         self.mtime = None
         self.data = None  # None = no board yet (the page may push its local one)
         self._load()
 
     def _load(self):
         try:
-            self.mtime = self.path.stat().st_mtime_ns
-            self.data = norm(json.loads(self.path.read_text()))
+            m = self.path.stat().st_mtime_ns
         except FileNotFoundError:
             self.mtime, self.data = None, None
+            return
+        try:
+            data = norm(json.loads(self.path.read_text()))
+        except (ValueError, OSError) as e:
+            # A hand-edited file with bad JSON: keep serving the last good board, and keep the broken file aside before the next write replaces it.
+            print(f"warning: {self.path} is not valid JSON ({e}); keeping the last good board", file=sys.stderr)
+            try:
+                shutil.copy2(self.path, self.path.with_name(f"{self.path.name}.bad-{int(time.time())}"))
+            except OSError:
+                pass
+            self.mtime = m
+            if self.data is None:
+                raise
+            return
+        self.mtime, self.data = m, data
 
     def _refresh(self):
         try:
@@ -129,7 +196,10 @@ class Store:
     def _write(self, data):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=1))
+        with open(tmp, "w") as f:
+            f.write(json.dumps(data, indent=1))
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, self.path)
         self.mtime = self.path.stat().st_mtime_ns
         self.data = data
@@ -139,11 +209,12 @@ class Store:
         """Run fn(board) under the lock, then persist. Used by MCP tools."""
         with self.lock:
             self._refresh()
-            if self.data is None:
-                self.data = norm({})
-            out = fn(self.data)
-            norm(self.data)  # tools may add tickets without every field (sel, pri); fill them so readers never hit a missing key
-            self._write(self.data)
+            # Work on a copy: a tool that fails half-way (bad due date, unknown ticket id) must not leave its earlier changes in memory
+            # to be written out by the next successful call.
+            work = copy.deepcopy(self.data) if self.data is not None else norm({})
+            out = fn(work)
+            norm(work)  # tools may add tickets without every field (sel, pri); fill them so readers never hit a missing key
+            self._write(work)
             return out
 
     def read(self, fn):
@@ -180,7 +251,8 @@ def summary(p, t):
     return {"id": t["id"], "kind": t["kind"], "project": p["name"], "title": t["title"], "category": t["category"], "due": t["due"],
             "done": t["done"], "overdue": bool(t["due"] and not t["done"] and t["due"] < today()),
             "steps": f"{done}/{len(t['criteria'])}", "artifacts": len(t["artifacts"]), "chat_messages": len(t["chat"]),
-            "selected": t["sel"], "priority": t["pri"], "priority_name": PRI_NAMES[t["pri"]], "subagent": t["sub"] or False}
+            "selected": t["sel"], "priority": t["pri"], "priority_name": PRI_NAMES[t["pri"]], "subagent": t["sub"] or False,
+            "mode": t["mode"] or "auto", "plan_state": t["plan"] or ("none" if t["mode"] else None)}
 
 
 def check_due(v):
@@ -195,20 +267,36 @@ def set_steps(t, steps):
 
 
 def apply_fields(t, a):
+    for k in ("title", "category", "due", "desc"):
+        if k in a and not isinstance(a[k], str):
+            raise ToolError(f"{k} must be a string")
+    if "steps" in a and not (isinstance(a["steps"], list) and all(isinstance(x, str) for x in a["steps"])):
+        raise ToolError("steps must be a list of strings")
     if "title" in a and a["title"]:
-        t["title"] = str(a["title"])[:120]
+        t["title"] = a["title"][:120]
     if "category" in a:
-        t["category"] = str(a["category"])[:30]
+        t["category"] = a["category"][:30]
     if "due" in a:
-        t["due"] = check_due(str(a["due"]))
+        t["due"] = check_due(a["due"])
     if "desc" in a:
-        t["desc"] = str(a["desc"])
+        t["desc"] = a["desc"]
     if "steps" in a:
         set_steps(t, a["steps"])
     if "kind" in a:
         t["kind"] = "simple" if a["kind"] == "simple" else "full"
     if "done" in a:
         t["done"] = bool(a["done"])
+    if "mode" in a:
+        v = a["mode"]
+        if not (isinstance(v, str) and v.strip().casefold() in ("auto", "plan", "")):
+            raise ToolError("mode must be \"auto\" or \"plan\"")
+        t["mode"] = clamp_mode(v)
+    if "plan_state" in a:
+        v = a["plan_state"]
+        if not (v is None or (isinstance(v, str) and v.strip().casefold() in ("none", "ready", "approved", ""))):
+            raise ToolError("plan_state must be \"ready\", \"approved\" or \"none\"")
+        t["plan"] = clamp_plan(v, "plan")
+    t["plan"] = clamp_plan(t.get("plan"), t.get("mode", ""))  # a ticket that is back in auto mode has no plan state
     if "subagent" in a:
         v = a["subagent"]
         if not (v is None or isinstance(v, bool) or (isinstance(v, str) and (not v.strip() or v.strip().casefold() in SUB_MODELS + ("off", "none", "false")))):
@@ -293,12 +381,16 @@ def t_get_selected(st, a):
         return {"today": today(), "count": len(rows), **({"note": note} if note else {}),
                 **({"held": held, "held_note": "Priority 0 = on hold. These are selected but must not be worked on; mention them in the report."} if held else {}), **({"instructions": how} if how and rows else {}),
                 **({"other_projects": [{"project": k, "selected": v} for k, v in other.items()],
-                    "other_projects_note": "These belong to the Claude of their own project. Leave them selected and don't work on them here; `~/projects/stickynotes/scripts/claude-route dispatch` hands them to the right window."} if other else {}),
+                    "other_projects_note": "These belong to the Claude of their own project. Leave them selected and don't work on them here; `claude-route dispatch` (from the stickynotes repo's tmux/ folder) hands them to the right window."} if other else {}),
                 "tickets": rows}
     return st.read(go)
 
 
 def t_select(st, a):
+    ids = a.get("ids") or []
+    if not (isinstance(ids, list) and all(isinstance(i, str) for i in ids)):
+        raise ToolError("ids must be a list of ticket ids")
+
     def go(b):
         if a.get("clear_all"):
             n = 0
@@ -321,7 +413,7 @@ def t_add_ticket(st, a):
     def go(b):
         p = find_project(b, a.get("project"))
         t = {"id": uid(), "kind": "full", "title": str(a["title"])[:120], "category": "", "desc": "", "due": "", "done": False,
-             "criteria": [], "artifacts": [], "chat": [], "pri": 2, "sub": ""}
+             "criteria": [], "artifacts": [], "chat": [], "pri": 2, "sub": "", "mode": "", "plan": ""}
         apply_fields(t, a)
         p["tickets"].append(t)
         return {"created": t["id"], "project": p["name"]}
@@ -359,8 +451,8 @@ def t_move_ticket(st, a):
 
 
 def t_attach(st, a):
-    if not a.get("name") or "text" not in a:
-        raise ToolError("name and text are required")
+    if not isinstance(a.get("name"), str) or not a["name"] or not isinstance(a.get("text"), str):
+        raise ToolError("name and text are required (strings)")
 
     def go(b):
         p, t = find_ticket(b, a.get("id", ""))
@@ -371,8 +463,8 @@ def t_attach(st, a):
 
 
 def t_log(st, a):
-    if not a.get("text"):
-        raise ToolError("text is required")
+    if not a.get("text") or not isinstance(a["text"], str):
+        raise ToolError("text is required (a string)")
 
     def go(b):
         p, t = find_ticket(b, a.get("id", ""))
@@ -382,8 +474,8 @@ def t_log(st, a):
 
 
 def t_add_project(st, a):
-    if not a.get("name"):
-        raise ToolError("name is required")
+    if not a.get("name") or not isinstance(a["name"], str):
+        raise ToolError("name is required (a string)")
 
     def go(b):
         if any(p["name"].lower() == a["name"].lower() for p in b["projects"]):
@@ -401,6 +493,8 @@ TICKET_FIELDS = dict(
     steps={"type": "array", "items": STR, "description": "FULL replacement list of steps / done-conditions. Done flags are kept for unchanged text."},
     done={"type": "boolean"},
     priority={"type": "integer", "minimum": 0, "maximum": 3, "description": "0 = on hold (never work on it), 1 low, 2 normal (default), 3 high."},
+    mode={"type": "string", "enum": ["auto", "plan"], "description": "\"auto\" (default): the session just does the work. \"plan\": plan first (write plan.md, don't implement) and wait until the user presses Execute plan."},
+    plan_state={"type": "string", "enum": ["none", "ready", "approved"], "description": "Only for mode=plan tickets. Set \"ready\" once the plan is written (plan.md attached); the user's Execute plan button sets \"approved\". Leave \"approved\" alone."},
     subagent={"description": "'Run fully in a subagent': \"sonnet\" or \"haiku\" = a fresh subagent of that model does the whole ticket from a self-contained brief (cheaper: it doesn't need this session's context; haiku for simple mechanical work). false or \"off\" = the session does it. true means sonnet. The subagent has no board access, so the session logs the details to the ticket.", "enum": [True, False, "sonnet", "haiku", "off"]},
     kind={"type": "string", "enum": ["full", "simple"], "description": "'simple' = a note with only a description (title is just its first line); 'full' adds category, due date, steps, artifacts. update_ticket kind=full expands a simple one."})
 ID = {"type": "string", "description": "Ticket id from list_tickets."}
@@ -452,17 +546,18 @@ PROMPTS = {
 }
 
 WORK = """Work on the tickets I selected on my sticky-notes board.
-1. Find out which project this session owns: run `~/projects/stickynotes/scripts/claude-route whoami` (prints the board project for the current folder; empty = this folder isn't mapped). If it prints a project, call get_selected with purpose=work and project=<that name>: only that project's tickets are yours. Tickets of other projects belong to the Claude running in their own tmux window; the answer lists them under other_projects. Leave them alone and mention them in your report (the user can hand them over with `claude-route dispatch`). If nothing is printed, call get_selected without project. If my message names one ticket id ("Work on now"), call get_selected with purpose=work and ticket=<id> instead and work on that ticket only. If nothing is selected, tell me and stop.
+1. Find out which project this session owns: run `claude-route` (it is `tmux/claude-route` in the stickynotes repo; use the full path of your clone if it isn't on PATH) with the argument `whoami` (prints the board project for the current folder; empty = this folder isn't mapped). If it prints a project, call get_selected with purpose=work and project=<that name>: only that project's tickets are yours. Tickets of other projects belong to the Claude running in their own tmux window; the answer lists them under other_projects. Leave them alone and mention them in your report (the user can hand them over with `claude-route dispatch`). If nothing is printed, or the command isn't available, ask me which project this session is for instead of taking every project's tickets. If my message names one ticket id ("Work on now"), call get_selected with purpose=work and ticket=<id> instead and work on that ticket only. If nothing is selected, tell me and stop.
 2. Say in a few lines what you'll do, in what order. Work out the project's folder (the map: `claude-route map`; usually ~/projects/<name>) and follow its CLAUDE.md.
 3. Save tokens: hand small, self-contained subtasks (finding where something is used, running or fixing tests, mechanical edits across files, drafting docs or summaries, reading logs) to a Sonnet subagent: Agent tool with model "sonnet", giving it the exact task, the files and what to report back. Keep planning, design decisions, anything risky and the review of its output in this session. Check what it returns before relying on it, and note in log_to_ticket which subtasks went to Sonnet.
 4. Work through the tickets in the order given (highest priority first; priority 3 high, 2 normal, 1 low; priority 0 = on hold, those are never included, only listed under `held`: leave them alone). As each step is done, check_step it. When a ticket is finished: update_ticket done=true, log_to_ticket a one-line summary of what changed, and select_tickets selected=false.
 4b. A ticket with `subagent: "sonnet"` or `subagent: "haiku"` ("Run fully in a subagent") is work that doesn't need this session's context, so don't do it here. Start ONE fresh subagent for the whole ticket (Agent tool, with the model named in `subagent`, not a fork). Sonnet is for real work (code changes, tests, research); Haiku is for simple, mechanical or lookup-style tickets, so if a Haiku ticket turns out to need judgement, say so in the log and redo it with Sonnet or yourself. Give it a self-contained brief: the ticket's title, description, steps and artifacts, the project folder and a pointer to that folder's CLAUDE.md, and the rules it must follow (no pushing, releasing, deleting or spending; report what it did, which files it changed, which commands and tests it ran and what is left). It has no board access (don't give it the stickynotes tools; you speak for it). When it returns, review its report, check_step the steps that are really done, and log_to_ticket the details, since the log is where I read what happened: what it did, which model ran it, files changed, test results, open questions. Only mark the ticket done and unselect it once you have checked the result; if it came back unfinished or wrong, say so in the log, leave it selected and do the rest yourself or re-brief it once.
+4c. A ticket with `mode: "plan"` is plan first, then I review. Look at its `plan_state`. "none": do NOT implement anything. Read enough of the project to plan it properly, then update_ticket with a clear description and 3-8 concrete steps, attach_artifact a plan.md (Goal, Steps, Files, Risks, Open questions), log_to_ticket a short summary of the plan, set update_ticket plan_state="ready" and select_tickets selected=false (it waits for me, not for you). Don't mark it done. "ready": I haven't pressed Execute plan yet, so leave it alone and say in your report that it's waiting for me. "approved": I accepted the plan: read its plan.md artifact and my latest chat/log messages (they may amend it), carry the plan out like any other ticket (steps, check_step, subagent rules above), and when it is really finished mark it done, log what changed and unselect it. If the plan turns out wrong while you work, stop, log why, set plan_state="none" and leave it for another planning pass. A ticket with `mode: "auto"` (the default) needs none of this: just do the work.
 5. A ticket that needs something only I can do (an account, hardware, a decision): log_to_ticket what's needed, leave it selected, and move on.
 6. Ask before anything risky or outward-facing (pushing, releasing, deleting, spending money), unless the project's own rules allow it.
 7. Finish with a short report per ticket: done, partly done, or blocked and why. Mention selected tickets that belong to other projects."""
 
 PLAN = """Plan the tickets I selected on my sticky-notes board; don't implement anything yet.
-1. Run `~/projects/stickynotes/scripts/claude-route whoami`; if it prints a project, call get_selected with purpose=plan and project=<that name> (other projects' tickets belong to their own Claude; see other_projects), else call get_selected without project. If nothing is selected, tell me and stop.
+1. Run `claude-route` (it is `tmux/claude-route` in the stickynotes repo; use the full path of your clone if it isn't on PATH) with the argument `whoami`; if it prints a project, call get_selected with purpose=plan and project=<that name> (other projects' tickets belong to their own Claude; see other_projects); if it prints nothing or isn't available, ask me which project this is. If nothing is selected, tell me and stop.
 2. For each ticket, read enough of its project (usually ~/projects/<name>, and its CLAUDE.md) to plan it properly. Batch any questions for me into one message.
 3. Then for each: update_ticket with a clear description and 3-8 concrete steps, attach_artifact a plan.md (Goal, Steps, Risks, Open questions), and log_to_ticket a one-line summary. Merge or split tickets only if I agree.
 4. Leave them selected, so I can say "work on selected" next. End with a short overview."""
@@ -486,6 +581,8 @@ def get_prompt(name, args):
 
 def rpc(store, msg):
     """Handle one JSON-RPC message. Returns a response dict or None for notifications."""
+    if not isinstance(msg, dict):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
     mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
     if mid is None:
         return None  # notification (e.g. notifications/initialized)
@@ -550,7 +647,7 @@ def ai_default_model(ai):
 class ExecQueue:
     """"Work on this project" requests from the page's ▶ button. The server usually runs in Docker and can't reach the host's tmux, so it
     only queues the request; `scripts/claude-route watch` on the host polls it, types the fixed work prompt into the project's Claude window
-    and acks. Nothing but the project is taken from the client: the prompt text is never client-supplied."""
+    and acks. The prompt text itself is fixed; the project and ticket names in it come from the board (so from any client that can write it), which is why they are cleaned here and again by claude-route before anything is typed."""
     TTL = 600  # a request nobody picked up in 10 minutes is dropped, so a long watcher outage can't fire stale presses later
 
     def __init__(self):
@@ -570,8 +667,8 @@ class ExecQueue:
             for i in self.items:
                 if i["project"] == pid and i["status"] == "queued" and i.get("ticket") == (ticket["id"] if ticket else None):
                     return i
-            i = {"id": uid(), "project": pid, "name": name, "n": n, "ts": time.time(), "status": "queued", "msg": "",
-                 **({"ticket": ticket["id"], "title": ticket["title"]} if ticket else {})}
+            i = {"id": uid(), "project": pid, "name": clean_text(name, 80), "n": n, "ts": time.time(), "status": "queued", "msg": "",
+                 **({"ticket": ticket["id"], "title": clean_text(ticket["title"])} if ticket else {})}
             self.items = (self.items + [i])[-30:]
             return i
 
@@ -628,8 +725,16 @@ def make_handler(store, allowed_hosts, allowed_nets=(), ai=None):
                 return False
             return True
 
+        MAX_BODY = 8 * 1024 * 1024
+
         def body(self):
-            n = int(self.headers.get("Content-Length") or 0)
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = -1
+            if n < 0 or n > self.MAX_BODY:
+                self.close_connection = True  # the body is not read, so this connection can't be reused
+                raise ValueError("bad or too large Content-Length")
             return self.rfile.read(n) if n else b""
 
         def ai_proxy(self, path):
@@ -689,6 +794,8 @@ def make_handler(store, allowed_hosts, allowed_nets=(), ai=None):
                 if since and since[0] == str(rev):
                     return self.send(200, {"rev": rev, "unchanged": True})
                 return self.send(200, {"rev": rev, "board": data})
+            if u.path == "/api/version":
+                return self.send(200, version_info())
             if u.path == "/api/execute":
                 return self.send(200, EXEC.view(watcher="watch" in parse_qs(u.query)))
             if u.path == "/mcp":
@@ -707,7 +814,11 @@ def make_handler(store, allowed_hosts, allowed_nets=(), ai=None):
                 board, rev = j["board"], j["rev"]
             except Exception:
                 return self.send(400, {"error": "expected {rev, board}"})
-            if store.put(board, rev):
+            try:
+                accepted = store.put(board, rev)
+            except Exception:
+                return self.send(400, {"error": "invalid board"})
+            if accepted:
                 return self.send(200, {"rev": store.snapshot()[0]})
             rev, data = store.snapshot()
             self.send(409, {"rev": rev, "board": data})
@@ -733,7 +844,7 @@ def make_handler(store, allowed_hosts, allowed_nets=(), ai=None):
             except Exception:
                 return self.send(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
             if isinstance(msg, list):
-                out = [r for r in (rpc(store, m) for m in msg) if r]
+                out = [r for r in (rpc(store, m) for m in msg) if r]  # rpc() answers a non-object entry with Invalid Request
                 return self.send(200, out) if out else self.send(202)
             r = rpc(store, msg)
             if r is None:
@@ -764,7 +875,7 @@ def main():
     allowed = {"localhost", "127.0.0.1", "::1", *a.allow_host}
     nets = [ipaddress.ip_network(x, strict=False) for x in a.allow_from]
     if a.host not in ("127.0.0.1", "::1", "localhost") and not nets:
-        ap.error("--host is not loopback: pass --allow-from IP (e.g. --allow-from 172.25.212.232) to say who may connect")
+        ap.error("--host is not loopback: pass --allow-from IP (e.g. --allow-from 192.0.2.10) to say who may connect")
     srv = ThreadingHTTPServer((a.host, a.port), make_handler(store, allowed, nets, {"upstream": a.ai_upstream.rstrip("/"), "model": a.ai_model, "ui": a.ai_ui, "think": a.ai_think} if a.ai_upstream else None))
     print(f"Sticky Notes: http://127.0.0.1:{a.port}/   MCP: http://127.0.0.1:{a.port}/mcp   data: {a.data}", file=sys.stderr, flush=True)
     try:

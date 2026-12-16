@@ -1,0 +1,9 @@
+[Unit]
+Description=Snapshot live Claude tmux tabs
+ConditionPathExists=@REPO@/tmux/claude-tmux.zsh
+
+[Service]
+# Template: tmux/install.sh fills in the clone path and PATH.
+Type=oneshot
+Environment="PATH=@PATH@"
+ExecStart=/usr/bin/env zsh -c 'source "$$0" && cc-snapshot' "@REPOQ@/tmux/claude-tmux.zsh"

@@ -32,7 +32,7 @@ textarea{resize:vertical;min-height:70px}
 .note b{display:block;word-break:break-word}
 .note small{opacity:.75;margin-right:6px}
 .note .prio{float:right;font-size:11px;font-weight:700;border-radius:10px;padding:1px 7px;background:#0002;margin:0 0 0 6px}
-.note .prio.sub{background:#3b6ea5;color:#fff}.note .prio.sub.haiku{background:#2f8f83}.note .prio.p3{background:#c0392b;color:#fff}.note .prio.p0{background:#555;color:#eee}
+.note .prio.plan{background:#7b5ea7;color:#fff}.note .prio.plan.ready{background:#d9a21b;color:#1a1a1a}.note .prio.plan.approved{background:#2e8b57}.note .prio.sub{background:#3b6ea5;color:#fff}.note .prio.sub.haiku{background:#2f8f83}.note .prio.p3{background:#c0392b;color:#fff}.note .prio.p0{background:#555;color:#eee}
 .note.hold{opacity:.5;filter:grayscale(.7)}.note.hold b{font-style:italic}
 .colh .t .acts{display:flex;gap:4px}.colh .run{padding:2px 8px}
 .note.done{opacity:.55}.note.done b{text-decoration:line-through}
@@ -77,6 +77,15 @@ dialog.wide .artta{height:68vh}
 #cmenu .has{position:relative}
 #cmenu .cs{display:none;position:absolute;left:100%;top:-5px;background:var(--col);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 20px #000a;padding:4px;min-width:150px;max-height:70vh;overflow:auto}
 #cmenu .has.open>.cs{display:block}
+.planbox{margin-top:8px;padding:8px 10px;border:1px solid var(--line);border-left:4px solid #7b5ea7;border-radius:6px;font-size:13px}
+.planbox.ready{border-left-color:#d9a21b}.planbox.approved{border-left-color:#2e8b57}
+#cmenu.ask{padding:10px 12px}
+#cmenu .q{font-weight:600;margin-bottom:2px}
+#cmenu.ask .sub{padding:0 0 8px;text-transform:none;letter-spacing:0;font-size:12px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#cmenu .yn{display:flex;gap:8px;justify-content:flex-end}
+#cmenu .yn button{width:auto;display:inline-block;background:#ffffff14;padding:5px 12px}
+#cmenu .yn button.danger{background:#c0392b;color:#fff}
+#cmenu .yn button.danger:hover{background:#d84a3a}
 #cmenu hr{border:0;border-top:1px solid var(--line);margin:4px 0}
 .tabs{display:flex;gap:6px;margin-bottom:6px}.tabs button.sel{border-color:var(--acc);color:var(--acc)}
 .msgs{display:flex;flex-direction:column;gap:8px;max-height:50vh;overflow:auto;padding:4px 2px}
@@ -111,6 +120,7 @@ dialog.wide .artta{height:68vh}
 const CATS=[["feature","#b7d7f5"],["fix","#f4b6ae"],["idea","#ffe08a"],["test","#bfe3b4"],["release","#d4c2f0"],["ops","#ffc99a"],["research","#aee8e0"],["decision","#c5c9f2"],["security","#ebb8e3"],["content","#d9e8a0"],["docs","#e3d5bf"],["personal","#f5b7c8"]];
 const CAT_NONE="#ececec",CUSTOM=["#d0d4dc","#dcc9c0","#c3d3c2","#cfc6dc","#d8d3bd","#c2d6dc"]; // custom categories hash into their own muted palette, so they never look like a built-in
 const uid=()=>Math.random().toString(36).slice(2,10);
+const safeId=v=>(typeof v==="string"?v.replace(/[^A-Za-z0-9_-]/g,"").slice(0,40):"")||uid(); /* ids go into HTML attributes: same rule as the server's safe_id() */
 const KEY="stickynotes.v2",OLDKEY="stickynotes.v1";
 let mem=null;
 const store={
@@ -122,6 +132,8 @@ const firstLine=v=>String(v).split("\n")[0].trim().slice(0,80);
 const hideDone=()=>{try{return localStorage.getItem("sn.hidedone")==="1"}catch(e){return false}};
 const hideHold=()=>{try{return localStorage.getItem("sn.hidehold")==="1"}catch(e){return false}};
 const PRI=["hold","low","normal","high"];
+const MODES=[["","Auto · the session just does the work"],["plan","Plan first · I review it, then press Execute plan"]];
+const PLANBADGE={"":["plan","📝 plan","Plan first: Claude writes a plan and waits for you"],ready:["ready","📝 plan ready","The plan is written: review it, then Execute plan"],approved:["approved","▶ approved","Plan approved: Claude carries it out"]};
 const SUBS=[["","Off · this session does it"],["sonnet","Subagent · Sonnet"],["haiku","Subagent · Haiku (simple work, cheapest)"]];
 const newTicket=(title,o={})=>({pri:2,sub:"",id:uid(),kind:o.kind==="simple"?"simple":"full",title,category:o.category||"",desc:o.desc||"",due:o.due||"",done:false,
   criteria:(o.criteria||[]).map(x=>({text:x,done:false})),artifacts:[],chat:[]});
@@ -135,7 +147,7 @@ function migrate(o){ /* v1 (columns of tasks) -> v2 (projects of tickets) */
 function norm(s){
   s.v=2;s.agent=!!s.agent;s.chat=!!s.chat; /* planning chat is opt-in (needs an LLM) */ s.projects=Array.isArray(s.projects)?s.projects:[];
   if(!s.projects.some(p=>p.catchall))s.projects.unshift(newCatchall());
-  s.projects.forEach(p=>{p.id=p.id||uid();p.desc=p.desc||"";p.tickets=p.tickets||[];p.tickets.forEach(t=>{t.id=t.id||uid();t.criteria=t.criteria||[];t.artifacts=t.artifacts||[];t.chat=t.chat||[];t.due=t.due||"";t.category=t.category||"";t.desc=t.desc||"";t.kind=t.kind==="simple"?"simple":"full";delete t.glow;t.sub=t.sub===true?"sonnet":["sonnet","haiku"].includes(t.sub)?t.sub:"";t.sel=!!t.sel;t.pri=Number.isInteger(t.pri)&&t.pri>=0&&t.pri<=3?t.pri:2})});
+  s.projects.forEach(p=>{p.id=safeId(p.id);p.desc=p.desc||"";p.tickets=p.tickets||[];p.tickets.forEach(t=>{t.id=safeId(t.id);t.criteria=t.criteria||[];t.artifacts=t.artifacts||[];t.chat=t.chat||[];t.due=t.due||"";t.category=t.category||"";t.desc=t.desc||"";t.kind=t.kind==="simple"?"simple":"full";delete t.glow;t.sub=t.sub===true?"sonnet":["sonnet","haiku"].includes(t.sub)?t.sub:"";t.mode=t.mode==="plan"?"plan":"";t.plan=t.mode==="plan"&&(t.plan==="ready"||t.plan==="approved")?t.plan:"";t.sel=!!t.sel;t.pri=Number.isInteger(t.pri)&&t.pri>=0&&t.pri<=3?t.pri:2})});
   return s;
 }
 let S;
@@ -143,20 +155,66 @@ try{S=JSON.parse(store.get())}catch(e){}
 if(!S){try{const o=JSON.parse(store.get(OLDKEY));if(o)S=migrate(o)}catch(e){}}
 S=norm(S||{projects:[]});
 /* Storage: localStorage always; when served by server/server.py the board is also synced to /api/board (shared with the MCP tools). */
-let remote=false,rev=0,pushT=null,pushing=false,dirty=false;
-const save=()=>{store.set(JSON.stringify(S));if(remote){dirty=true;clearTimeout(pushT);pushT=setTimeout(push,300)}};
+let remote=false,rev=0,pushT=null,pushing=false,dirty=false,base=null,edited=false; /* base = the board as the server last had it; edited = changed here before the first sync */
+const clone=o=>JSON.parse(JSON.stringify(o));
+const save=()=>{store.set(JSON.stringify(S));if(remote){dirty=true;clearTimeout(pushT);pushT=setTimeout(push,300)}else edited=true};
 function syncState(t){const e=document.getElementById("sync");if(e)e.textContent=t}
 async function push(){
   if(pushing){pushT=setTimeout(push,300);return}
   dirty=false;pushing=true;
+  const sent=JSON.stringify(S);
   try{const r=await fetch("/api/board",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify({rev,board:S})});
-    const j=await r.json();if(r.status===409)adopt(j);else if(r.ok){rev=j.rev;syncState("● synced")}}
-  catch(e){syncState("○ offline")}finally{pushing=false}
+    const j=await r.json();
+    if(r.status===409)reconcile(j);
+    else if(r.ok){rev=j.rev;base=JSON.parse(sent);syncState("● synced")}
+    else{dirty=true;syncState("○ not saved ("+r.status+")");pushT=setTimeout(push,10000)}}
+  catch(e){dirty=true;syncState("○ offline");pushT=setTimeout(push,5000)} /* keep the edit and try again; polling stays off while it is unsent */
+  finally{pushing=false}
 }
-function adopt(j){ /* server copy changed under us: take it */
+/* The server's board moved on while we held an older revision (Claude logged to a ticket, another page saved, the server restarted).
+   Keep what changed HERE, field by field, and take everything else from the server; never throw local edits away. */
+function mergeTicket(b,m,t){
+  if(!b)return clone(m);
+  const o=clone(t),j=JSON.stringify;
+  for(const k of new Set([...Object.keys(m),...Object.keys(b)]))if(j(m[k])!==j(b[k])){if(k in m)o[k]=clone(m[k]);else delete o[k]}
+  return o;
+}
+function mergeBoards(base,mine,theirs){
+  const j=JSON.stringify,eq=(a,b)=>j(a)===j(b);
+  const idx=b=>{const m=new Map();b.projects.forEach(p=>p.tickets.forEach(t=>m.set(t.id,{t,pid:p.id})));return m};
+  const B=idx(base),M=idx(mine),T=idx(theirs),out=clone(theirs),P=new Map(out.projects.map(p=>[p.id,p]));
+  const bp=new Map(base.projects.map(p=>[p.id,p])),mp=new Map(mine.projects.map(p=>[p.id,p]));
+  ["agent","chat"].forEach(k=>{if(mine[k]!==base[k])out[k]=mine[k]});
+  mine.projects.forEach(p=>{const b=bp.get(p.id),o=P.get(p.id);
+    if(!o){if(!b){const c=clone(p);c.tickets=[];out.projects.push(c);P.set(c.id,c)}return} /* added here; a project deleted there stays deleted unless its tickets come back below */
+    if(b&&(p.name!==b.name||p.desc!==b.desc)){o.name=p.name;o.desc=p.desc}});
+  new Set([...M.keys(),...T.keys()]).forEach(id=>{const m=M.get(id),t=T.get(id),b=B.get(id);
+    if(!m){if(b&&t&&eq(t.t,b.t)){const tp=P.get(t.pid);tp.tickets=tp.tickets.filter(x=>x.id!==id)}return} /* I deleted it and nobody changed it since */
+    if(b&&m.pid===b.pid&&eq(m.t,b.t))return; /* untouched here: the server's copy (or its deletion) stands */
+    const merged=t?mergeTicket(b&&b.t,m.t,t.t):clone(m.t),moved=b&&m.pid!==b.pid;
+    const dest=(moved||!t?P.get(m.pid):P.get(t.pid))||out.projects.find(p=>p.catchall)||out.projects[0];
+    if(t){const tp=P.get(t.pid),i=tp.tickets.findIndex(x=>x.id===id);if(tp===dest){tp.tickets[i]=merged;return}tp.tickets.splice(i,1)}
+    dest.tickets.push(merged)});
+  base.projects.forEach(b=>{if(!mp.has(b.id)){const o=P.get(b.id);if(o&&!o.catchall&&!o.tickets.length)out.projects=out.projects.filter(x=>x!==o)}}); /* deleted here, and now empty there */
+  const cb=base.projects.map(p=>p.id).filter(i=>mp.has(i)),cm=mine.projects.map(p=>p.id).filter(i=>bp.has(i));
+  if(cb.join()!==cm.join()){const pos=new Map(mine.projects.map((p,i)=>[p.id,i]));out.projects.sort((a,b)=>(pos.has(a.id)?pos.get(a.id):1e9)-(pos.has(b.id)?pos.get(b.id):1e9))} /* I reordered the columns */
+  return out;
+}
+function reconcile(j){
+  if(!j.board)return;
+  const theirs=norm(j.board);
+  S=base?norm(mergeBoards(base,S,theirs)):theirs;
+  rev=j.rev;base=clone(theirs);store.set(JSON.stringify(S));
+  if(cur&&cur.t){ /* the open dialog edits its own ticket object: keep it, with the merged content, in the board */
+    const f=find(cur.id);
+    if(f){const t=cur.t,before=JSON.stringify(t);for(const k of Object.keys(t))delete t[k];Object.assign(t,f.t);f.p.tickets[f.i]=t;if(JSON.stringify(t)!==before&&cur.draw)cur.draw()}
+  }
+  render();dirty=true;clearTimeout(pushT);pushT=setTimeout(push,100); /* send the merged board */
+}
+function adopt(j){ /* server copy changed under us and we have nothing unsent: take it */
   if(!j.board)return;rev=j.rev;
   if($("#dlg").open)$("#dlg").close();
-  S=norm(j.board);store.set(JSON.stringify(S));render();syncState("● synced");
+  S=norm(j.board);base=clone(S);store.set(JSON.stringify(S));render();syncState("● synced");
 }
 async function poll(){
   if(pushing||dirty||$("#dlg").open)return;
@@ -178,7 +236,7 @@ let selMode=false;      // "Select for work": clicks pick tickets (t.sel, synced
 
 function render(){
   const sel=$("#ideaproj"),keep=sel.value||catchall().id;
-  sel.innerHTML=S.projects.map(p=>`<option value="${p.id}" ${p.id===keep?"selected":""}>${esc(p.name)}</option>`).join("");
+  sel.innerHTML=S.projects.map(p=>`<option value="${esc(p.id)}" ${p.id===keep?"selected":""}>${esc(p.name)}</option>`).join("");
   $("#ideain").placeholder=S.chat?"💡 Drop an idea or task — start a planning chat about it":"Add a task or idea";$("#ideago").textContent=S.chat?"Plan it":"Add";
   const nsel=S.projects.reduce((n,p)=>n+p.tickets.filter(t=>t.sel).length,0),sb=$("#selbtn");
   sb.textContent=selMode?`✓ Done selecting (${nsel})`:"☑ Select for work"+(nsel?` (${nsel})`:"");sb.classList.toggle("on",selMode);
@@ -190,7 +248,7 @@ function render(){
   S.projects.forEach(p=>{
     const el=document.createElement("section");el.className="col";el.dataset.id=p.id;
     const open=p.tickets.filter(t=>!t.done&&!(hideHold()&&t.pri===0)).sort((a,b)=>(b.pri-a.pri)||(a.due||"9999").localeCompare(b.due||"9999")),dn=p.tickets.filter(t=>t.done);
-    el.innerHTML=`<div class="colh"><div class="t"><span>${esc(p.name)} <small style="color:var(--mut)">${open.length}</small></span><span class="acts"><button class="run" data-run="${p.id}" title="Send 'work on selected' for this project to its Claude (tmux)">▶</button><button data-edit="${p.id}">⋯</button></span></div>${p.desc?`<div class="d">${esc(p.desc)}</div>`:""}</div><div class="cards"></div><div class="addrow"><button data-add="${p.id}">+ Ticket</button><button data-add="${p.id}" data-simple="1" title="A note with only a description">+ Simple</button></div>`;
+    el.innerHTML=`<div class="colh"><div class="t"><span>${esc(p.name)} <small style="color:var(--mut)">${open.length}</small></span><span class="acts"><button class="run" data-run="${esc(p.id)}" title="Send 'work on selected' for this project to its Claude (tmux)">▶</button><button data-edit="${esc(p.id)}">⋯</button></span></div>${p.desc?`<div class="d">${esc(p.desc)}</div>`:""}</div><div class="cards"></div><div class="addrow"><button data-add="${esc(p.id)}">+ Ticket</button><button data-add="${esc(p.id)}" data-simple="1" title="A note with only a description">+ Simple</button></div>`;
     el.querySelector(".colh").onclick=e=>{if(!selMode||e.target.closest("[data-edit],[data-run]"))return;  // select mode: the header (de)selects all open tickets (not the ones on hold)
       const w=open.filter(t=>t.pri>0),all=w.length&&w.every(t=>t.sel);w.forEach(t=>t.sel=!all);save();render()};
     const cards=el.querySelector(".cards");
@@ -215,12 +273,13 @@ function noteEl(t){
   const n=document.createElement("div");const late=!t.done&&t.due&&t.due<today();
   n.className="note"+(t.sel&&t.pri>0?" picked":"")+(t.kind==="simple"?" simple":"")+(t.done?" done":"")+(late?" late":"")+(t.pri===0&&!t.done?" hold":"");n.draggable=true;
   const sb=t.sub&&!t.done?`<span class="prio sub ${t.sub}" title="Run fully in a ${t.sub} subagent">⚙ ${t.sub}</span>`:"";
+  const mb=t.mode==="plan"&&!t.done?(b=>`<span class="prio plan ${b[0]}" title="${b[2]}">${b[1]}</span>`)(PLANBADGE[t.plan]):"";
   const pb=t.pri===2||t.done?"":`<span class="prio p${t.pri}" title="Priority: ${PRI[t.pri]}">${t.pri===0?"⏸ hold":t.pri===3?"▲ high":"▼ low"}</span>`;
   if(t.kind!=="simple")n.style.background=catColor(t.category);
   const done=t.criteria.filter(c=>c.done).length,tot=t.criteria.length;
   const due=t.due?`<small class="due">${late?"⚠ ":"📅 "}${esc(new Date(t.due+"T00:00").toLocaleDateString(undefined,{month:"short",day:"numeric"}))}</small>`:"";
-  if(t.kind==="simple")n.innerHTML=`${pb}${sb}<span>${esc(t.desc||t.title)}</span>${t.chat.length?`<small>💬 ${t.chat.length}</small>`:""}`;
-  else n.innerHTML=`${pb}${sb}${busy.has(t.id)?'<span class="tag">⏳ Thinking…</span>':""}<b>${esc(t.title)}</b>${t.category?`<small>${esc(t.category)}</small>`:""}${due}${tot?`<small>☑ ${done}/${tot}</small>`:""}${t.artifacts.length?`<small>📎 ${t.artifacts.length}</small>`:""}${t.chat.length?`<small>💬 ${t.chat.length}</small>`:""}${tot?`<div class="bar"><i style="width:${done/tot*100}%"></i></div>`:""}`;
+  if(t.kind==="simple")n.innerHTML=`${pb}${sb}${mb}<span>${esc(t.desc||t.title)}</span>${t.chat.length?`<small>💬 ${t.chat.length}</small>`:""}`;
+  else n.innerHTML=`${pb}${sb}${mb}${busy.has(t.id)?'<span class="tag">⏳ Thinking…</span>':""}<b>${esc(t.title)}</b>${t.category?`<small>${esc(t.category)}</small>`:""}${due}${tot?`<small>☑ ${done}/${tot}</small>`:""}${t.artifacts.length?`<small>📎 ${t.artifacts.length}</small>`:""}${t.chat.length?`<small>💬 ${t.chat.length}</small>`:""}${tot?`<div class="bar"><i style="width:${done/tot*100}%"></i></div>`:""}`;
   n.addEventListener("dragstart",e=>e.dataTransfer.setData("text/plain",t.id));
   n.onclick=()=>{if(selMode){t.sel=!t.sel;save();render();return}openTicket(t.id)};
   n.addEventListener("contextmenu",e=>ticketMenu(e,t));
@@ -235,10 +294,10 @@ function move(id,toPid,who){
 /* ---- Ticket dialog: Details tab + Chat tab. Form edits write straight through to the ticket. ---- */
 function openTicket(id,tab){
   const f0=find(id);if(!f0)return;const t=f0.t;const d=$("#dlg");
-  const C=cur={id,tab:tab||(S.chat&&t.chat.length?"chat":"details"),draft:""};
+  const C=cur={id,t,tab:tab||(S.chat&&t.chat.length?"chat":"details"),draft:""};
   const sync=()=>{if(t.kind==="simple"){const q=d.querySelector("#s_d");if(q){t.desc=q.value;t.title=firstLine(q.value);save()}return}
     if(C.tab!=="details")return;const q=s=>d.querySelector(s);if(!q("#f_t"))return;
-    t.title=q("#f_t").value;t.category=q("#f_c").value.trim();{const cs=q("#f_cs");if(cs)cs.style.background=catColor(t.category)}t.due=q("#f_due").value;t.desc=q("#f_d").value;t.pri=+q("#f_p").value;t.sub=q("#f_sub").value;
+    t.title=q("#f_t").value;t.category=q("#f_c").value.trim();{const cs=q("#f_cs");if(cs)cs.style.background=catColor(t.category)}t.due=q("#f_due").value;t.desc=q("#f_d").value;t.pri=+q("#f_p").value;t.sub=q("#f_sub").value;{const fm=q("#f_mode");if(fm&&C.tab==="details"){t.mode=fm.value==="plan"?"plan":"";if(!t.mode)t.plan=""}}
     t.criteria=[...d.querySelectorAll("#crit .row")].map(r=>({text:r.querySelector("[data-ct]").value,done:r.querySelector("[data-ck]").checked}));save()};
   const tabs=()=>`<div class="tabs"><button data-tab="details" class="${C.tab==="details"?"sel":""}">Details</button>${(S.chat||t.chat.length)?`<button data-tab="chat" class="${C.tab==="chat"?"sel":""}">${S.chat?"💬 Chat":"📝 Log"}${t.chat.length?" ("+t.chat.length+")":""}</button>`:""}</div>`;
   C.draw=()=>{
@@ -246,13 +305,16 @@ function openTicket(id,tab){
     if(t.kind==="simple"){
       d.innerHTML=`<label>Task</label><textarea id="s_d" style="min-height:140px" placeholder="What needs doing?  (Ctrl+Enter to save)">${esc(t.desc)}</textarea>
       <label>Priority</label><select id="f_p">${PRI.map((n,i)=>`<option value="${i}" ${i===t.pri?"selected":""}>${i===0?"0 · hold (don't work on it)":i+" · "+n}</option>`).join("")}</select>
-      <label>Project</label><select id="f_m">${S.projects.map(p=>`<option value="${p.id}" ${p.id===f.p.id?"selected":""}>${esc(p.name)}</option>`).join("")}</select>
+      <label>Project</label><select id="f_m">${S.projects.map(p=>`<option value="${esc(p.id)}" ${p.id===f.p.id?"selected":""}>${esc(p.name)}</option>`).join("")}</select>
+      <label title="Plan first: Claude writes a plan (plan.md) and waits. Press Execute plan when you're happy with it.">Mode</label><select id="f_mode">${MODES.map(([v,n])=>`<option value="${v}" ${v===t.mode?"selected":""}>${n}</option>`).join("")}</select>
+      ${planBlock(t)}
       <label title="A fresh subagent does the whole ticket without this session's context, to save tokens. Details go into the ticket's log. Haiku is for simple, mechanical work.">Run fully in a subagent</label><select id="f_sub">${SUBS.map(([v,n])=>`<option value="${v}" ${v===t.sub?"selected":""}>${n}</option>`).join("")}</select>
       <div class="row" style="margin-top:12px"><input type="checkbox" id="f_done" ${t.done?"checked":""}><label style="margin:0;font-size:14px;color:var(--ink)" for="f_done">Done</label></div>
       <div class="spread"><span><button id="del">Delete</button> <button id="expand" title="Add category, due date, steps and artifacts">Expand to full ticket</button></span><button class="pri" id="cancel">Close</button></div>`;
       const sd=d.querySelector("#s_d");sd.onkeydown=e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();d.close()}};if(!t.desc)sd.focus();
       d.querySelector("#f_p").onchange=e=>{t.pri=+e.target.value;save();render()};
       d.querySelector("#f_sub").onchange=e=>{t.sub=e.target.value;save();render()};
+      planWire(d,t,()=>C.draw());
       d.querySelector("#f_m").onchange=e=>{move(id,e.target.value,"user");C.draw()};
       d.querySelector("#f_done").onchange=e=>{t.done=e.target.checked;save();render()};
       d.querySelector("#expand").onclick=()=>{t.kind="full";save();render();C.draw()};
@@ -279,7 +341,9 @@ function openTicket(id,tab){
       <label>Artifacts (notes, specs, drafts as text/Markdown)</label>
       ${t.artifacts.map((a,i)=>`<div class="row"><button data-av="${i}" style="flex:1;text-align:left">📄 ${esc(a.name)}</button><button data-ax="${i}">✕</button></div>`).join("")}
       <button id="adda">+ Artifact</button>
-      <label>Project</label><select id="f_m">${S.projects.map(p=>`<option value="${p.id}" ${p.id===f.p.id?"selected":""}>${esc(p.name)}</option>`).join("")}</select>
+      <label>Project</label><select id="f_m">${S.projects.map(p=>`<option value="${esc(p.id)}" ${p.id===f.p.id?"selected":""}>${esc(p.name)}</option>`).join("")}</select>
+      <label title="Plan first: Claude writes a plan (plan.md) and waits. Press Execute plan when you're happy with it.">Mode</label><select id="f_mode">${MODES.map(([v,n])=>`<option value="${v}" ${v===t.mode?"selected":""}>${n}</option>`).join("")}</select>
+      ${planBlock(t)}
       <label title="A fresh subagent does the whole ticket without this session's context, to save tokens. Details go into the ticket's log. Haiku is for simple, mechanical work.">Run fully in a subagent</label><select id="f_sub">${SUBS.map(([v,n])=>`<option value="${v}" ${v===t.sub?"selected":""}>${n}</option>`).join("")}</select>
       <div class="row" style="margin-top:12px"><input type="checkbox" id="f_done" ${t.done?"checked":""}><label style="margin:0;font-size:14px;color:var(--ink)" for="f_done">Done</label></div>
       <div class="spread"><button id="del">Delete</button><button class="pri" id="cancel">Close</button></div>`;
@@ -291,6 +355,7 @@ function openTicket(id,tab){
       d.querySelectorAll("[data-av]").forEach(b=>b.onclick=()=>artEdit(t,+b.dataset.av,C.draw));
       d.querySelectorAll("[data-ax]").forEach(b=>b.onclick=()=>{t.artifacts.splice(+b.dataset.ax,1);save();C.draw()});
       d.querySelector("#f_m").onchange=e=>{move(id,e.target.value,"user");C.draw()};
+      planWire(d,t,()=>C.draw());
       d.querySelector("#f_done").onchange=e=>{t.done=e.target.checked;save();render()};
       d.querySelector("#del").onclick=()=>sure("Delete this ticket?",()=>{const g=find(id);if(g)g.p.tickets.splice(g.i,1);cur=null;save();render()});
     }
@@ -310,26 +375,58 @@ function workNow(t){  // just this ticket: nothing gets (de)selected, the reques
   if(t.done){toast("Already done: reopen it first");return}
   runProject(f.p.id,t.id)
 }
+// Plan first: Claude writes plan.md and sets plan "ready"; Execute plan marks it "approved" and sends just this ticket to its project's Claude.
+function execPlan(t){
+  if(t.pri===0){toast("On hold: set a priority first");return}
+  if(t.done){toast("Already done: reopen it first");return}
+  if(!remote){toast("Needs the server (open the page from it)");return}
+  t.plan="approved";t.sel=false;save();render();workNow(t)
+}
+function planBlock(t){
+  if(t.mode!=="plan")return "";
+  const hint=t.plan==="ready"?"The plan is written (see its plan.md artifact). Edit it or add notes in the log, then:":t.plan==="approved"?"Approved: Claude carries the plan out.":"Not planned yet: select the ticket or use Work on now, and Claude writes a plan instead of doing the work.";
+  return `<div class="planbox ${t.plan||"none"}"><div>${hint}</div><div class="spread" style="margin-top:6px"><span>${t.plan==="ready"?'<button class="pri" id="f_exec">▶ Execute plan</button>':""}</span>${t.plan?'<button id="f_replan" title="Throw the plan away and have Claude plan again">↺ Plan again</button>':"<span></span>"}</div></div>`
+}
+function planWire(d,t,redraw){
+  const m=d.querySelector("#f_mode");if(m)m.onchange=e=>{t.mode=e.target.value==="plan"?"plan":"";if(!t.mode)t.plan="";save();render();redraw()};
+  const x=d.querySelector("#f_exec");if(x)x.onclick=()=>{execPlan(t);redraw()};
+  const r=d.querySelector("#f_replan");if(r)r.onclick=()=>{t.plan="";save();render();redraw()}
+}
 function ticketMenu(e,t){
   e.preventDefault();closeMenu();
   const f=find(t.id);if(!f)return;
   const m=document.createElement("div");m.id="cmenu";
   // item = [label, fn] | [label] (heading) | [label, null, "del"] | {label, sub:[items]} | null (divider)
   const items=[
+    ...(t.mode==="plan"&&t.plan==="ready"?[["▶ Execute plan",()=>execPlan(t),"now"]]:[]),
     ["▶ Work on now",()=>workNow(t),"now"],
     null,
     [t.done?"↩ Reopen":"✓ Mark done",()=>{t.done=!t.done}],
     ...(t.pri===0?[]:[[t.sel?"☐ Deselect for work":"☑ Select for work",()=>{t.sel=!t.sel}]]),
-    ["⧉ Duplicate",()=>{const c=JSON.parse(JSON.stringify(t));c.id=uid();c.sel=false;c.done=false;f.p.tickets.push(c)}],
+    ["⧉ Duplicate",()=>{const c=JSON.parse(JSON.stringify(t));c.id=uid();c.sel=false;c.done=false;c.plan="";f.p.tickets.push(c)}],
     ...(t.kind!=="simple"?[]:[["⤢ Expand to full ticket",()=>{t.kind="full"}]]),
     null,
+    {label:"Mode",sub:MODES.map(([v,n])=>[(v===t.mode?"● ":"○ ")+n.split(" · ")[0],()=>{t.mode=v;if(!v)t.plan=""}])},
+    ...(t.mode==="plan"&&t.plan?[["↺ Plan again",()=>{t.plan=""}]]:[]),
     {label:"Priority",sub:PRI.map((n,i)=>[(i===t.pri?"● ":"○ ")+n,()=>{t.pri=i}])},
     ...(S.projects.length<2?[]:[{label:"Move to",sub:S.projects.filter(p=>p!==f.p).map(p=>[p.name,()=>{f.p.tickets.splice(f.i,1);p.tickets.push(t)}])}]),
     null,["🗑 Delete…",null,"del"]];
+  const confirmDel=()=>{
+    const keep=m.getBoundingClientRect();
+    m.replaceChildren();m.classList.add("ask");m.style.minWidth=Math.min(keep.width,260)+"px";
+    const q=document.createElement("div");q.className="q";q.textContent="Delete this ticket?";
+    const nm=document.createElement("div");nm.className="sub";nm.textContent=t.kind==="simple"?(t.desc||"").trim().split("\n")[0]:t.title;
+    const row=document.createElement("div");row.className="yn";
+    const no=document.createElement("button");no.textContent="Cancel";no.onclick=e=>{e.stopPropagation();closeMenu()};
+    const yes=document.createElement("button");yes.textContent="Delete";yes.className="danger";
+    yes.onclick=e=>{e.stopPropagation();closeMenu();const g=find(t.id);if(g){g.p.tickets.splice(g.i,1);save();render()}};
+    row.append(no,yes);m.append(q,nm,row);no.focus()};
   const btn=it=>{
     const b=document.createElement("button");b.textContent=it[0];
-    b.onclick=()=>{closeMenu();
-      if(it[2]==="del"){sure("Delete this ticket?",()=>{const g=find(t.id);if(g){g.p.tickets.splice(g.i,1);save();render()}});return}
+    b.onclick=e=>{
+      // Delete asks inside this same popup (Cancel / Delete), instead of closing it and opening a separate dialog.
+      if(it[2]==="del"){e.stopPropagation();confirmDel();return}
+      closeMenu();
       if(it[2]==="now"){it[1]();return}
       it[1]();save();render()};
     return b};
@@ -565,7 +662,8 @@ function settings(){const d=$("#dlg");d.innerHTML=`<b>Settings</b>
   <small style="color:var(--mut)">Lets an LLM draft and refine tickets in a per-ticket chat. Off by default: it needs an LLM (the local AI server below when this server has one, Claude inside claude.ai, or the API key). When off, "Add" just creates a ticket, and a "Log" tab still shows notes Claude leaves through the MCP server.</small>
   ${AI&&AI.enabled?`<label>Local AI (Ollama through this server) — used first. Model name:</label><input id="am" value="${esc(lsGet("sn.model")||"")}" placeholder="${esc(AI.model||"no model installed yet")}"><div class="row" style="margin-top:8px"><input type="checkbox" id="at" ${thinkOn()?"checked":""}><label style="margin:0;font-size:14px;color:var(--ink)" for="at">Let the model think (slower, sometimes better plans)</label></div>${AI.ui?`<small><a href="${esc(AI.ui)}" target="_blank" rel="noopener" style="color:var(--mut)">Open the AI server's own web UI</a></small>`:""}`:""}
   <label>Anthropic API key — only used by the planning chat outside Claude. Stored on this device only and sent only to api.anthropic.com.</label><input id="ak" type="password" value="${esc(lsGet("sn.key")||"")}" placeholder="sk-ant-…">
-  <div class="spread"><span></span><span><button onclick="dismiss()">Cancel</button> <button class="pri" id="aks" data-enter>Save</button></span></div>`;
+  <div class="spread"><small id="ver" style="color:var(--mut)"></small><span><button onclick="dismiss()">Cancel</button> <button class="pri" id="aks" data-enter>Save</button></span></div>`;
+  if(remote)fetch("/api/version").then(r=>r.json()).then(v=>{const e=d.querySelector("#ver");if(e)e.textContent="Sticky Notes v"+v.version+(v.rev?" · "+v.rev:"")}).catch(()=>{});
   d.querySelector("#aks").onclick=()=>{try{localStorage.setItem("sn.key",d.querySelector("#ak").value.trim());const m=d.querySelector("#am");if(m)localStorage.setItem("sn.model",m.value.trim());const at=d.querySelector("#at");if(at)localStorage.setItem("sn.think",at.checked?"1":"0")}catch(e){}S.chat=d.querySelector("#sc").checked;save();d.close();render();toast("Saved")};if(!d.open)d.showModal()}
 $("#gear").onclick=settings;
 $("#idea").onsubmit=e=>{e.preventDefault();const i=$("#ideain"),v=i.value.trim();if(!v)return;i.value="";
@@ -587,14 +685,18 @@ window.stickynotes={
   attach(id,name,text){this._w();const f=find(id);f.t.artifacts.push({name,text});save();render()}
 };
 render();
-(async()=>{ /* server mode: only when served over http(s) by server/server.py */
-  if(!/^https?:$/.test(location.protocol))return;
-  try{const r=await fetch("/api/board");if(!r.ok)return;const j=await r.json();
+let loadBase=clone(S);
+async function attach(){ /* server mode: only when served over http(s) by server/server.py */
+  try{const r=await fetch("/api/board");if(!r.ok)throw 0;const j=await r.json();
     remote=true;rev=j.rev;
-    if(j.board){S=norm(j.board);store.set(JSON.stringify(S));render();syncState("● synced")}
-    else{save();syncState("● synced")}  // fresh server: push the local board up
-    setInterval(poll,3000)}catch(e){}
-})();
+    if(j.board){const theirs=norm(j.board);base=clone(theirs);
+      S=edited?norm(mergeBoards(loadBase,S,theirs)):theirs; /* edits made while the server was unreachable are merged in, not dropped */
+      store.set(JSON.stringify(S));render();syncState("● synced");if(edited){dirty=true;pushT=setTimeout(push,100)}}
+    else{base=clone(S);save();syncState("● synced")}  // fresh server: push the local board up
+    setInterval(poll,3000)}catch(e){syncState("○ offline");setTimeout(attach,5000)}
+}
+if(/^https?:$/.test(location.protocol))attach();
+
 </script>
 </body>
 </html>
