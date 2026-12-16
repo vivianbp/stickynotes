@@ -61,6 +61,9 @@ pre.md{white-space:pre-wrap;background:#161a24;border-radius:8px;padding:10px;ma
 #cmenu button{display:block;width:100%;text-align:left;background:none;border:0;padding:6px 10px;border-radius:5px;color:inherit;cursor:pointer}
 #cmenu button:hover{background:#ffffff1f}
 #cmenu .sub{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);padding:6px 10px 2px}
+#cmenu .has{position:relative}
+#cmenu .cs{display:none;position:absolute;left:100%;top:-5px;background:var(--col);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 20px #000a;padding:4px;min-width:150px;max-height:70vh;overflow:auto}
+#cmenu .has.open>.cs{display:block}
 #cmenu hr{border:0;border-top:1px solid var(--line);margin:4px 0}
 .tabs{display:flex;gap:6px;margin-bottom:6px}.tabs button.sel{border-color:var(--acc);color:var(--acc)}
 .msgs{display:flex;flex-direction:column;gap:8px;max-height:50vh;overflow:auto;padding:4px 2px}
@@ -288,28 +291,50 @@ function openTicket(id,tab){
 /* Enter in a single-line field (or Ctrl/Cmd+Enter in a textarea) clicks the dialog's [data-enter] button. */
 /* ---- Right-click menu on tickets: quick actions without opening the dialog ---- */
 function closeMenu(){const m=$("#cmenu");if(m)m.remove()}
+async function workNow(t){
+  const f=find(t.id);if(!f)return;
+  if(t.pri===0){toast("On hold: set a priority first");return}
+  if(t.done){toast("Already done: reopen it first");return}
+  t.sel=true;save();render();
+  if(remote){clearTimeout(pushT);while(pushing)await new Promise(z=>setTimeout(z,50));await push()}
+  runProject(f.p.id)
+}
 function ticketMenu(e,t){
   e.preventDefault();closeMenu();
   const f=find(t.id);if(!f)return;
   const m=document.createElement("div");m.id="cmenu";
+  // item = [label, fn] | [label] (heading) | [label, null, "del"] | {label, sub:[items]} | null (divider)
   const items=[
+    ["▶ Work on now",()=>workNow(t),"now"],
+    null,
     [t.done?"↩ Reopen":"✓ Mark done",()=>{t.done=!t.done}],
     ...(t.pri===0?[]:[[t.sel?"☐ Deselect for work":"☑ Select for work",()=>{t.sel=!t.sel}]]),
     ["⧉ Duplicate",()=>{const c=JSON.parse(JSON.stringify(t));c.id=uid();c.sel=false;c.done=false;f.p.tickets.push(c)}],
     ...(t.kind!=="simple"?[]:[["⤢ Expand to full ticket",()=>{t.kind="full"}]]),
-    null,["Priority"],
-    ...PRI.map((n,i)=>[(i===t.pri?"● ":"○ ")+(i===0?"hold":n),()=>{t.pri=i}]),
-    ...(S.projects.length<2?[]:[null,["Move to"],
-      ...S.projects.filter(p=>p!==f.p).map(p=>["→ "+p.name,()=>{f.p.tickets.splice(f.i,1);p.tickets.push(t)}])]),
-    null,["🗑 Delete…",null,true]];
-  items.forEach(it=>{
-    if(!it){m.append(document.createElement("hr"));return}
-    if(it.length===1){const h=document.createElement("div");h.className="sub";h.textContent=it[0];m.append(h);return}
+    null,
+    {label:"Priority",sub:PRI.map((n,i)=>[(i===t.pri?"● ":"○ ")+n,()=>{t.pri=i}])},
+    ...(S.projects.length<2?[]:[{label:"Move to",sub:S.projects.filter(p=>p!==f.p).map(p=>[p.name,()=>{f.p.tickets.splice(f.i,1);p.tickets.push(t)}])}]),
+    null,["🗑 Delete…",null,"del"]];
+  const btn=it=>{
     const b=document.createElement("button");b.textContent=it[0];
     b.onclick=()=>{closeMenu();
-      if(it[2]){sure("Delete this ticket?",()=>{const g=find(t.id);if(g){g.p.tickets.splice(g.i,1);save();render()}});return}
+      if(it[2]==="del"){sure("Delete this ticket?",()=>{const g=find(t.id);if(g){g.p.tickets.splice(g.i,1);save();render()}});return}
+      if(it[2]==="now"){it[1]();return}
       it[1]();save();render()};
-    m.append(b)});
+    return b};
+  items.forEach(it=>{
+    if(!it){m.append(document.createElement("hr"));return}
+    if(it.sub){
+      const w=document.createElement("div");w.className="has";
+      const b=document.createElement("button");b.textContent=it.label+"  ›";b.onclick=e=>{e.stopPropagation();w.classList.add("open")};
+      const c=document.createElement("div");c.className="cs";it.sub.forEach(x=>c.append(btn(x)));
+      w.onmouseenter=()=>{w.classList.add("open");c.style.left="";c.style.right="";c.style.top="";
+        const r=c.getBoundingClientRect();
+        if(r.right>innerWidth-4){c.style.left="auto";c.style.right="100%"}
+        if(r.bottom>innerHeight-4)c.style.top=Math.min(0,innerHeight-4-r.bottom)+"px"};
+      w.onmouseleave=()=>w.classList.remove("open");
+      w.append(b,c);m.append(w);return}
+    m.append(btn(it))});
   document.body.append(m);
   const r=m.getBoundingClientRect();
   m.style.left=Math.max(4,Math.min(e.clientX,innerWidth-r.width-4))+"px";
