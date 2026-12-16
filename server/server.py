@@ -392,7 +392,7 @@ def t_add_project(st, a):
 
 STR = {"type": "string"}
 TICKET_FIELDS = dict(
-    title=STR, category={"type": "string", "description": "One short lowercase word; reuse existing ones."},
+    title=STR, category={"type": "string", "description": "One short lowercase word. Prefer a built-in (they have fixed colors): feature, fix, idea, test, release, ops, research, decision, security, content, docs, personal; otherwise reuse an existing one."},
     due={"type": "string", "description": "YYYY-MM-DD, or empty string to clear."},
     desc={"type": "string", "description": "1-3 sentences: goal and scope."},
     steps={"type": "array", "items": STR, "description": "FULL replacement list of steps / done-conditions. Done flags are kept for unchanged text."},

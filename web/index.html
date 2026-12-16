@@ -57,6 +57,11 @@ pre.md{white-space:pre-wrap;background:#161a24;border-radius:8px;padding:10px;ma
 .tag{display:inline-block;background:#0002;border-radius:10px;padding:0 7px;font-size:11px;margin-right:4px}
 #idea{display:flex;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line)}#idea input{flex:1;font-size:16px}#idea select{width:auto;max-width:34vw}
 .toast{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);background:#000c;padding:8px 14px;border-radius:20px}
+#cmenu{position:fixed;z-index:50;background:var(--col);color:var(--ink);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 20px #000a;padding:4px;min-width:170px;font-size:14px}
+#cmenu button{display:block;width:100%;text-align:left;background:none;border:0;padding:6px 10px;border-radius:5px;color:inherit;cursor:pointer}
+#cmenu button:hover{background:#ffffff1f}
+#cmenu .sub{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);padding:6px 10px 2px}
+#cmenu hr{border:0;border-top:1px solid var(--line);margin:4px 0}
 .tabs{display:flex;gap:6px;margin-bottom:6px}.tabs button.sel{border-color:var(--acc);color:var(--acc)}
 .msgs{display:flex;flex-direction:column;gap:8px;max-height:50vh;overflow:auto;padding:4px 2px}
 .m{padding:8px 10px;border-radius:12px;white-space:pre-wrap;max-width:88%;word-break:break-word}
@@ -86,7 +91,9 @@ pre.md{white-space:pre-wrap;background:#161a24;border-radius:8px;padding:10px;ma
 "use strict";
 /* Model: one column per PROJECT (a permanent "Catchall" project holds one-off things);
    each project holds TICKETS; each ticket has its own planning chat. */
-const PASTEL=["#ffe08a","#bfe3b4","#b7d7f5","#f5b7c8","#d4c2f0","#ffc99a","#aee8e0","#e6e6a0"];
+// Built-in categories and their fixed colors. The Android app (core/data/Board.kt CATEGORIES) has the same list and the same hash for custom ones: keep both in step.
+const CATS=[["feature","#b7d7f5"],["fix","#f4b6ae"],["idea","#ffe08a"],["test","#bfe3b4"],["release","#d4c2f0"],["ops","#ffc99a"],["research","#aee8e0"],["decision","#c5c9f2"],["security","#ebb8e3"],["content","#d9e8a0"],["docs","#e3d5bf"],["personal","#f5b7c8"]];
+const CAT_NONE="#ececec",CUSTOM=["#d0d4dc","#dcc9c0","#c3d3c2","#cfc6dc","#d8d3bd","#c2d6dc"]; // custom categories hash into their own muted palette, so they never look like a built-in
 const uid=()=>Math.random().toString(36).slice(2,10);
 const KEY="stickynotes.v2",OLDKEY="stickynotes.v1";
 let mem=null;
@@ -143,7 +150,8 @@ const $=s=>document.querySelector(s);
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const today=()=>new Date().toLocaleDateString("en-CA");
 function toast(t,ms){const d=document.createElement("div");d.className="toast";d.textContent=t;document.body.append(d);setTimeout(()=>d.remove(),ms||1800)}
-function catColor(c){if(!c)return PASTEL[0];let h=0;for(const ch of c)h=(h*31+ch.charCodeAt(0))>>>0;return PASTEL[h%PASTEL.length]}
+function catColor(c){c=(c||"").trim().toLowerCase();if(!c)return CAT_NONE;const k=CATS.find(x=>x[0]===c);if(k)return k[1];let h=0;for(let i=0;i<c.length;i++)h=(h*31+c.charCodeAt(i))>>>0;return CUSTOM[h%CUSTOM.length]}
+function catOptions(){const used=new Set();S.projects.forEach(p=>p.tickets.forEach(x=>{const c=(x.category||"").trim();if(c)used.add(c)}));const known=new Set(CATS.map(c=>c[0]));return [...CATS.map(c=>c[0]),...[...used].filter(c=>!known.has(c.toLowerCase())).sort((a,b)=>a.localeCompare(b))]}
 function ask(msg,def,cb){const d=$("#dlg");d.innerHTML=`<label>${esc(msg)}</label><input id="aqv" value="${esc(def||"")}"><div class="spread"><span></span><span><button id="aqn">Cancel</button> <button class="pri" id="aqy" data-enter>OK</button></span></div>`;d.querySelector("#aqn").onclick=()=>dismiss();d.querySelector("#aqy").onclick=()=>{const v=d.querySelector("#aqv").value;d.close();cb(v)};if(!d.open)d.showModal()}
 function sure(msg,cb){const d=$("#dlg");d.innerHTML=`<p>${esc(msg)}</p><div class="spread"><span></span><span><button id="sn">Cancel</button> <button class="pri" id="sy">Yes</button></span></div>`;d.querySelector("#sn").onclick=()=>dismiss();d.querySelector("#sy").onclick=()=>{d.close();cb()};if(!d.open)d.showModal()}
 function find(id){for(const p of S.projects){const i=p.tickets.findIndex(t=>t.id===id);if(i>=0)return{p,i,t:p.tickets[i]}}}
@@ -199,6 +207,7 @@ function noteEl(t){
   else n.innerHTML=`${pb}${sb}${busy.has(t.id)?'<span class="tag">⏳ Thinking…</span>':""}<b>${esc(t.title)}</b>${t.category?`<small>${esc(t.category)}</small>`:""}${due}${tot?`<small>☑ ${done}/${tot}</small>`:""}${t.artifacts.length?`<small>📎 ${t.artifacts.length}</small>`:""}${t.chat.length?`<small>💬 ${t.chat.length}</small>`:""}${tot?`<div class="bar"><i style="width:${done/tot*100}%"></i></div>`:""}`;
   n.addEventListener("dragstart",e=>e.dataTransfer.setData("text/plain",t.id));
   n.onclick=()=>{if(selMode){t.sel=!t.sel;save();render();return}openTicket(t.id)};
+  n.addEventListener("contextmenu",e=>ticketMenu(e,t));
   return n;
 }
 function move(id,toPid,who){
@@ -213,7 +222,7 @@ function openTicket(id,tab){
   const C=cur={id,tab:tab||(S.chat&&t.chat.length?"chat":"details"),draft:""};
   const sync=()=>{if(t.kind==="simple"){const q=d.querySelector("#s_d");if(q){t.desc=q.value;t.title=firstLine(q.value);save()}return}
     if(C.tab!=="details")return;const q=s=>d.querySelector(s);if(!q("#f_t"))return;
-    t.title=q("#f_t").value;t.category=q("#f_c").value.trim();t.due=q("#f_due").value;t.desc=q("#f_d").value;t.pri=+q("#f_p").value;t.sub=q("#f_sub").value;
+    t.title=q("#f_t").value;t.category=q("#f_c").value.trim();{const cs=q("#f_cs");if(cs)cs.style.background=catColor(t.category)}t.due=q("#f_due").value;t.desc=q("#f_d").value;t.pri=+q("#f_p").value;t.sub=q("#f_sub").value;
     t.criteria=[...d.querySelectorAll("#crit .row")].map(r=>({text:r.querySelector("[data-ct]").value,done:r.querySelector("[data-ck]").checked}));save()};
   const tabs=()=>`<div class="tabs"><button data-tab="details" class="${C.tab==="details"?"sel":""}">Details</button>${(S.chat||t.chat.length)?`<button data-tab="chat" class="${C.tab==="chat"?"sel":""}">${S.chat?"💬 Chat":"📝 Log"}${t.chat.length?" ("+t.chat.length+")":""}</button>`:""}</div>`;
   C.draw=()=>{
@@ -246,8 +255,7 @@ function openTicket(id,tab){
       d.querySelector("#csend").onclick=go}
     }else{
       d.innerHTML=`${tabs()}<label>Title</label><input id="f_t" value="${esc(t.title)}">
-      <div class="row"><div style="flex:1"><label>Category</label><input id="f_c" value="${esc(t.category)}" list="cats"></div><div style="flex:1"><label>Due</label><input id="f_due" type="date" value="${esc(t.due)}"></div></div>
-      <datalist id="cats">${[...new Set(f.p.tickets.map(x=>x.category).filter(Boolean))].map(c=>`<option value="${esc(c)}">`).join("")}</datalist>
+      <div class="row"><div style="flex:1"><label>Category</label><select id="f_cs" style="background:${catColor(t.category)};color:#222"><option value="">(none)</option>${catOptions().map(c=>`<option value="${esc(c)}" ${!C.cust&&c===t.category?"selected":""}>${esc(c)}</option>`).join("")}<option value="__custom" ${C.cust?"selected":""}>Custom…</option></select><input id="f_c" value="${esc(t.category)}" placeholder="custom category" ${C.cust?"":"hidden"} style="margin-top:4px"></div><div style="flex:1"><label>Due</label><input id="f_due" type="date" value="${esc(t.due)}"></div></div>
       <div class="row"><div style="flex:1"><label>Priority</label><select id="f_p">${PRI.map((n,i)=>`<option value="${i}" ${i===t.pri?"selected":""}>${i===0?"0 · hold (don't work on it)":i+" · "+n}</option>`).join("")}</select></div></div>
       <label>Description</label><textarea id="f_d">${esc(t.desc)}</textarea>
       <label>Criteria / steps</label><div id="crit">${t.criteria.map((c,i)=>`<div class="row ${c.done?"done":""}"><input type="checkbox" data-ck="${i}" ${c.done?"checked":""}><input type="text" data-ct="${i}" value="${esc(c.text)}"><button data-cx="${i}">✕</button></div>`).join("")}</div>
@@ -259,6 +267,7 @@ function openTicket(id,tab){
       <label title="A fresh subagent does the whole ticket without this session's context, to save tokens. Details go into the ticket's log. Haiku is for simple, mechanical work.">Run fully in a subagent</label><select id="f_sub">${SUBS.map(([v,n])=>`<option value="${v}" ${v===t.sub?"selected":""}>${n}</option>`).join("")}</select>
       <div class="row" style="margin-top:12px"><input type="checkbox" id="f_done" ${t.done?"checked":""}><label style="margin:0;font-size:14px;color:var(--ink)" for="f_done">Done</label></div>
       <div class="spread"><button id="del">Delete</button><button class="pri" id="cancel">Close</button></div>`;
+      d.querySelector("#f_cs").onchange=e=>{const ci=d.querySelector("#f_c");if(e.target.value==="__custom"){C.cust=true;ci.hidden=false;ci.value="";sync();ci.focus()}else{C.cust=false;ci.hidden=true;ci.value=e.target.value;sync()}};
       d.querySelector("#addc").onclick=()=>{sync();t.criteria.push({text:"",done:false});save();C.draw()};
       d.querySelectorAll("[data-cx]").forEach(b=>b.onclick=()=>{sync();t.criteria.splice(+b.dataset.cx,1);save();C.draw()});
       d.querySelectorAll("[data-ck]").forEach(b=>b.onchange=()=>{sync();C.draw()});
@@ -277,6 +286,37 @@ function openTicket(id,tab){
   C.draw();d.showModal();
 }
 /* Enter in a single-line field (or Ctrl/Cmd+Enter in a textarea) clicks the dialog's [data-enter] button. */
+/* ---- Right-click menu on tickets: quick actions without opening the dialog ---- */
+function closeMenu(){const m=$("#cmenu");if(m)m.remove()}
+function ticketMenu(e,t){
+  e.preventDefault();closeMenu();
+  const f=find(t.id);if(!f)return;
+  const m=document.createElement("div");m.id="cmenu";
+  const items=[
+    [t.done?"↩ Reopen":"✓ Mark done",()=>{t.done=!t.done}],
+    ...(t.pri===0?[]:[[t.sel?"☐ Deselect for work":"☑ Select for work",()=>{t.sel=!t.sel}]]),
+    ["⧉ Duplicate",()=>{const c=JSON.parse(JSON.stringify(t));c.id=uid();c.sel=false;c.done=false;f.p.tickets.push(c)}],
+    ...(t.kind!=="simple"?[]:[["⤢ Expand to full ticket",()=>{t.kind="full"}]]),
+    null,["Priority"],
+    ...PRI.map((n,i)=>[(i===t.pri?"● ":"○ ")+(i===0?"hold":n),()=>{t.pri=i}]),
+    ...(S.projects.length<2?[]:[null,["Move to"],
+      ...S.projects.filter(p=>p!==f.p).map(p=>["→ "+p.name,()=>{f.p.tickets.splice(f.i,1);p.tickets.push(t)}])]),
+    null,["🗑 Delete…",null,true]];
+  items.forEach(it=>{
+    if(!it){m.append(document.createElement("hr"));return}
+    if(it.length===1){const h=document.createElement("div");h.className="sub";h.textContent=it[0];m.append(h);return}
+    const b=document.createElement("button");b.textContent=it[0];
+    b.onclick=()=>{closeMenu();
+      if(it[2]){sure("Delete this ticket?",()=>{const g=find(t.id);if(g){g.p.tickets.splice(g.i,1);save();render()}});return}
+      it[1]();save();render()};
+    m.append(b)});
+  document.body.append(m);
+  const r=m.getBoundingClientRect();
+  m.style.left=Math.max(4,Math.min(e.clientX,innerWidth-r.width-4))+"px";
+  m.style.top=Math.max(4,Math.min(e.clientY,innerHeight-r.height-4))+"px";
+}
+addEventListener("click",closeMenu);addEventListener("scroll",closeMenu,true);addEventListener("resize",closeMenu);
+addEventListener("keydown",e=>{if(e.key==="Escape")closeMenu()});
 $("#dlg").addEventListener("keydown",e=>{
   if(e.key!=="Enter"||e.isComposing)return;
   const b=$("#dlg").querySelector("[data-enter]");if(!b||b.disabled)return;
@@ -408,7 +448,7 @@ ${log}
 
 Reply with ONLY a JSON object: {"reply": string, "ticket": object (optional)}.
 "reply": your message to the user — concise and conversational; ask at most one or two clarifying questions, only if needed.
-"ticket": include ONLY the fields you are changing: "title" (short, imperative), "category" (one short lowercase word; reuse existing), "due" (YYYY-MM-DD, only if the user implied a date), "desc" (1-3 sentences: goal and scope), "criteria" (REPLACES the whole step list: the FULL list of 3-7 concrete steps or testable done-conditions, strings; existing steps are in the current ticket above), "add_criteria" (steps to APPEND to the existing list: use this, not "criteria", when the user asks to add a step; never repeat existing steps), "spec" (ONE Markdown string, not an object: Goal, Steps, Risks, Open questions).
+"ticket": include ONLY the fields you are changing: "title" (short, imperative), "category" (one short lowercase word; prefer one of ${CATS.map(c=>c[0]).join(", ")}, else reuse an existing one), "due" (YYYY-MM-DD, only if the user implied a date), "desc" (1-3 sentences: goal and scope), "criteria" (REPLACES the whole step list: the FULL list of 3-7 concrete steps or testable done-conditions, strings; existing steps are in the current ticket above), "add_criteria" (steps to APPEND to the existing list: use this, not "criteria", when the user asks to add a step; never repeat existing steps), "spec" (ONE Markdown string, not an object: Goal, Steps, Risks, Open questions).
 Only say in "reply" that you changed something if that change is in the "ticket" object.
 Be specific and keep the plan as small as the task allows.`;
   try{
