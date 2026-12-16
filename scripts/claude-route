@@ -10,7 +10,9 @@ each window tagged @ccdir). The mapping board-project -> folder is ~/.config/sti
   claude-route dispatch                  one message per project that has selected tickets, to that project's Claude only
   claude-route watch [--once]            run on the host: serve the board's ▶ buttons (types the work prompt into that project's window, starting
                                          the window if needed) and, for projects new on the board, add them to the map and start their window.
-                                         --create-dirs also makes ~/projects/<slug> for a new project; --interval=N seconds (default 3)
+                                         --create-dirs also makes ~/projects/<slug> for a new project; --interval=N seconds (default 3).
+                                         It restarts itself when this script changes (once the file has settled and still compiles;
+                                         a broken edit is ignored with a warning); --no-reload turns that off.
 Options for send/dispatch: --dry-run (show, don't type), --start (start the window first if missing), --force (type even if the Claude looks busy).
 Env: STICKY_URL (default http://127.0.0.1:8787), CLAUDE_ROUTE_MAP, CC_SESSION (default from the map, else "claude").
 """
@@ -123,12 +125,48 @@ def log(msg):
     print(time.strftime("%H:%M:%S"), msg, flush=True)
 
 
+SCRIPT = Path(__file__).resolve()
+
+
+def script_stamp():
+    try:
+        st = SCRIPT.stat()
+        return st.st_mtime_ns, st.st_size
+    except OSError:
+        return None
+
+
+def restart_if_changed(state, opts):
+    """Re-exec this script (same pid, same terminal, same arguments) after it has been edited, so the watcher never runs stale code.
+    It waits one cycle for the file to stop changing and only restarts if the new file compiles; a broken edit keeps the running copy."""
+    now = script_stamp()
+    if now is None or now == state["stamp"] or "--no-reload" in opts or "--once" in opts:
+        return
+    if state.get("pending") != now:  # first sighting: wait a cycle in case it is still being written
+        state["pending"] = now
+        return
+    try:
+        compile(SCRIPT.read_text(), str(SCRIPT), "exec")
+    except (SyntaxError, ValueError) as e:
+        if state.get("bad") != now:
+            state["bad"] = now
+            log(f"{SCRIPT.name} changed but doesn't compile ({e}); keeping the running copy until it is fixed")
+        return
+    log(f"{SCRIPT.name} changed: restarting")
+    sys.stdout.flush(); sys.stderr.flush()
+    argv = list(getattr(sys, "orig_argv", None) or [sys.executable, str(SCRIPT), *sys.argv[1:]])
+    os.execv(sys.executable, argv)
+
+
 def watch(opts):
     """Serve the page's ▶ buttons and auto-create windows for new projects. The server (often in Docker) can't reach tmux, so it queues
     requests at /api/execute and this loop, running on the host, delivers them. The typed prompt is built here, never taken from the page."""
     create = "--create-dirs" in opts
     every = next((float(o.split("=")[1]) for o in opts if o.startswith("--interval=")), 3.0)
     last_sync, first = 0.0, {}
+    reload = {"stamp": script_stamp()}
+    if "--once" not in opts:
+        log("watching" + ("" if "--no-reload" in opts else "; restarts itself when this script changes"))
     while True:
         try:
             m = load_map()
@@ -163,6 +201,7 @@ def watch(opts):
         if "--once" in opts:
             return
         time.sleep(every)
+        restart_if_changed(reload, opts)
 
 
 def deliver(m, project, text, opts):
