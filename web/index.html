@@ -56,6 +56,19 @@ dialog label{display:block;margin:10px 0 3px;color:var(--mut);font-size:12px}
 pre.md{white-space:pre-wrap;background:#161a24;border-radius:8px;padding:10px;max-height:40vh;overflow:auto;margin:6px 0}
 .tag{display:inline-block;background:#0002;border-radius:10px;padding:0 7px;font-size:11px;margin-right:4px}
 #idea{display:flex;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line)}#idea input{flex:1;font-size:16px}#idea select{width:auto;max-width:34vw}
+dialog.wide{width:96vw;max-height:96vh}
+.arttools{white-space:nowrap}
+.tabs{display:flex;gap:4px;margin:10px 0 6px}.tabs button.on{background:var(--acc);color:#222;border-color:var(--acc)}
+.mdv{background:#161a24;border-radius:8px;padding:6px 14px;min-height:120px;height:40vh;max-height:80vh;overflow:auto;resize:vertical;line-height:1.5}
+dialog.wide .mdv{height:68vh}
+.mdv.raw{white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:13px}
+.mdv h1,.mdv h2,.mdv h3{margin:.8em 0 .3em}.mdv h1{font-size:1.5em}.mdv h2{font-size:1.25em}.mdv h3{font-size:1.1em}.mdv h4,.mdv h5,.mdv h6{margin:.7em 0 .3em;font-size:1em}
+.mdv p,.mdv ul,.mdv ol,.mdv blockquote,.mdv pre,.mdv table{margin:.5em 0}.mdv ul,.mdv ol{padding-left:1.5em}
+.mdv code{background:#ffffff1a;padding:1px 4px;border-radius:4px;font-size:.92em}.mdv pre{background:#0d1017;padding:10px;border-radius:6px;overflow:auto}.mdv pre code{background:none;padding:0}
+.mdv blockquote{border-left:3px solid var(--line);padding-left:10px;color:var(--mut)}.mdv hr{border:0;border-top:1px solid var(--line)}
+.mdv table{border-collapse:collapse}.mdv th,.mdv td{border:1px solid var(--line);padding:3px 8px}.mdv a{color:var(--acc)}
+.artta{width:100%;min-height:120px;height:40vh;max-height:80vh;resize:vertical;box-sizing:border-box;font-family:ui-monospace,monospace;font-size:13px}
+dialog.wide .artta{height:68vh}
 .toast{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);background:#000c;padding:8px 14px;border-radius:20px}
 #cmenu{position:fixed;z-index:50;background:var(--col);color:var(--ink);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 20px #000a;padding:4px;min-width:170px;font-size:14px}
 #cmenu button{display:block;width:100%;text-align:left;background:none;border:0;padding:6px 10px;border-radius:5px;color:inherit;cursor:pointer}
@@ -365,6 +378,7 @@ let downOut=false;
 $("#dlg").addEventListener("pointerdown",e=>{downOut=e.target===e.currentTarget&&outside(e)});
 $("#dlg").addEventListener("click",e=>{if(downOut&&e.target===e.currentTarget&&outside(e))dismiss();downOut=false});
 $("#dlg").addEventListener("cancel",e=>{e.preventDefault();dismiss()});
+$("#dlg").addEventListener("close",()=>$("#dlg").classList.remove("wide"));
 // new content: remember its fields; opening adds a history entry so Back closes the dialog, closing removes it
 new MutationObserver(()=>{const d=$("#dlg");snap=d.open?fields():null;
   if(d.open&&!pushed){history.pushState({dlg:1},"");pushed=true}
@@ -374,13 +388,62 @@ addEventListener("popstate",()=>{if(skipPop){skipPop=false;return}
   const d=$("#dlg");if(!pushed||!d.open)return;pushed=false;
   if(unsaved()){history.pushState({dlg:1},"");pushed=true;dismiss()}else d.close()});
 
+/* Small safe Markdown renderer for artifact previews: everything is HTML-escaped first, then headings, lists, quotes, code, tables,
+   emphasis and http(s)/mailto links are added. Not a full CommonMark. */
+function mdHtml(src){
+  const inl=x=>esc(x).replace(/`([^`]+)`/g,"<code>$1</code>").replace(/\*\*([^*]+)\*\*/g,"<b>$1</b>").replace(/(^|[^*\w])\*([^*\s][^*]*)\*/g,"$1<i>$2</i>")
+    .replace(/~~([^~]+)~~/g,"<s>$1</s>").replace(/\[([^\]]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/g,'<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  const L=String(src).replace(/\r\n?/g,"\n").split("\n"),o=[];let k=0;
+  const cells=l=>l.trim().replace(/^\||\|$/g,"").split("|").map(c=>c.trim());
+  while(k<L.length){
+    const l=L[k];let m;
+    if(/^```/.test(l)){const b=[];k++;while(k<L.length&&!/^```/.test(L[k]))b.push(L[k++]);k++;o.push("<pre><code>"+esc(b.join("\n"))+"</code></pre>");continue}
+    if(!l.trim()){k++;continue}
+    if(m=l.match(/^(#{1,6})\s+(.*)$/)){o.push(`<h${m[1].length}>${inl(m[2])}</h${m[1].length}>`);k++;continue}
+    if(/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)){o.push("<hr>");k++;continue}
+    if(/^\s*>/.test(l)){const b=[];while(k<L.length&&/^\s*>/.test(L[k]))b.push(L[k++].replace(/^\s*>\s?/,""));o.push("<blockquote>"+mdHtml(b.join("\n"))+"</blockquote>");continue}
+    if(l.includes("|")&&k+1<L.length&&/^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(L[k+1])){
+      const h=cells(l);k+=2;const rows=[];while(k<L.length&&L[k].includes("|")&&L[k].trim())rows.push(cells(L[k++]));
+      o.push("<table><thead><tr>"+h.map(c=>`<th>${inl(c)}</th>`).join("")+"</tr></thead><tbody>"+rows.map(r=>"<tr>"+r.map(c=>`<td>${inl(c)}</td>`).join("")+"</tr>").join("")+"</tbody></table>");continue}
+    if(/^\s*([-*+]|\d+[.)])\s+/.test(l)){
+      const ol=/^\s*\d/.test(l),b=[];
+      while(k<L.length&&(m=L[k].match(/^\s*(?:[-*+]|\d+[.)])\s+(.*)$/))){let x=m[1],c=x.match(/^\[([ xX])\]\s+(.*)$/);b.push("<li>"+(c?`<input type="checkbox" disabled ${c[1]!==" "?"checked":""}> ${inl(c[2])}`:inl(x))+"</li>");k++}
+      o.push(`<${ol?"ol":"ul"}>${b.join("")}</${ol?"ol":"ul"}>`);continue}
+    const b=[];while(k<L.length&&L[k].trim()&&!/^(```|#{1,6}\s|\s*>|\s*([-*+]|\d+[.)])\s)/.test(L[k]))b.push(L[k++]);
+    o.push("<p>"+b.map(inl).join("<br>")+"</p>")}
+  return o.join("")
+}
+const artWide=()=>{try{return localStorage.getItem("sn.artwide")==="1"}catch(e){return false}};
 function artEdit(t,i,back){
   const d=$("#dlg");const a=i>=0?t.artifacts[i]:{name:"notes.md",text:""};
-  d.innerHTML=`<label>File name</label><input id="an" value="${esc(a.name)}"><label>Content</label><textarea id="at" style="min-height:240px">${esc(a.text)}</textarea><input id="aq" placeholder="Search in content…" style="margin-top:8px"><pre class="md" id="ap" hidden></pre><div class="spread"><button id="ab">Back</button><button class="pri" id="as" data-enter>Save artifact</button></div>`;
-  d.querySelector("#aq").oninput=e=>{e.stopPropagation();const q=e.target.value.toLowerCase(),tx=d.querySelector("#at").value,pr=d.querySelector("#ap");if(!q){pr.hidden=true;return}
-    pr.hidden=false;pr.textContent=tx.split("\n").map((l,n)=>l.toLowerCase().includes(q)?(n+1)+": "+l:null).filter(Boolean).join("\n")||"No matches"};
-  d.querySelector("#ab").onclick=()=>dismiss(back);
-  d.querySelector("#as").onclick=()=>{const o={name:d.querySelector("#an").value||"file.md",text:d.querySelector("#at").value};if(i>=0)t.artifacts[i]=o;else t.artifacts.push(o);save();back()};
+  const isNew=i<0,leave=()=>{d.classList.remove("wide");back()};
+  d.classList.toggle("wide",artWide());
+  d.innerHTML=`<div class="spread"><b>Artifact</b><span class="arttools"><button id="aw" title="Use most of the screen for long documents">${artWide()?"⤡ Narrow":"⤢ Wide"}</button> <button id="adl" title="Download as a file">⬇ Download</button> <button id="aup" title="Replace the content with a file from your computer">⬆ Upload</button><input type="file" id="auf" hidden accept=".md,.markdown,.txt,.json,.csv,.log,.yml,.yaml,.py,.js,.html,.xml,text/*"></span></div>
+    <label>File name</label><input id="an" value="${esc(a.name)}">
+    <div class="tabs"><button id="tp" class="on">Preview</button><button id="te">Edit</button></div>
+    <div id="apv" class="mdv"></div>
+    <textarea id="at" class="artta" hidden>${esc(a.text)}</textarea>
+    <input id="aq" placeholder="Search in content…" style="margin-top:8px"><pre class="md" id="ap" hidden></pre>
+    <div class="spread"><button id="ab">Back</button><button class="pri" id="as" data-enter>Save artifact</button></div>`;
+  const q=x=>d.querySelector(x),ta=q("#at"),pv=q("#apv");
+  const isMd=()=>/\.(md|markdown)$/i.test(q("#an").value)||!/\.[a-z0-9]{1,5}$/i.test(q("#an").value);
+  const draw=()=>{if(isMd())pv.innerHTML=mdHtml(ta.value)||'<p style="color:var(--mut)">Empty</p>';else{pv.textContent=ta.value}pv.classList.toggle("raw",!isMd())};
+  const show=edit=>{ta.hidden=!edit;pv.hidden=edit;q("#te").classList.toggle("on",edit);q("#tp").classList.toggle("on",!edit);if(edit)ta.focus();else draw()};
+  q("#tp").onclick=()=>show(false);q("#te").onclick=()=>show(true);
+  show(isNew);
+  q("#aw").onclick=()=>{const w=!artWide();try{localStorage.setItem("sn.artwide",w?"1":"0")}catch(e){}d.classList.toggle("wide",w);q("#aw").textContent=w?"⤡ Narrow":"⤢ Wide"};
+  q("#adl").onclick=()=>{const n=(q("#an").value||"file.md").replace(/[\\/:*?"<>|]+/g,"_"),u=URL.createObjectURL(new Blob([ta.value],{type:"text/plain;charset=utf-8"})),l=document.createElement("a");
+    l.href=u;l.download=n;document.body.append(l);l.click();l.remove();setTimeout(()=>URL.revokeObjectURL(u),2000)};
+  q("#aup").onclick=()=>q("#auf").click();
+  q("#auf").onchange=e=>{const f=e.target.files[0];e.target.value="";if(!f)return;
+    if(f.size>1500000){toast("File too large (over 1.5 MB)");return}
+    f.text().then(tx=>{if(tx.includes("\u0000")){toast("That doesn't look like a text file");return}
+      ta.value=tx;if(isNew||!q("#an").value.trim()||q("#an").value==="notes.md")q("#an").value=f.name;show(false);toast("Loaded "+f.name+" — Save to keep it")})};
+  q("#an").addEventListener("input",()=>{if(!pv.hidden)draw()});
+  q("#aq").oninput=e=>{e.stopPropagation();const k=e.target.value.toLowerCase(),tx=ta.value,pr=q("#ap");if(!k){pr.hidden=true;return}
+    pr.hidden=false;pr.textContent=tx.split("\n").map((l,n)=>l.toLowerCase().includes(k)?(n+1)+": "+l:null).filter(Boolean).join("\n")||"No matches"};
+  q("#ab").onclick=()=>dismiss(leave);
+  q("#as").onclick=()=>{const o={name:q("#an").value||"file.md",text:ta.value};if(i>=0)t.artifacts[i]=o;else t.artifacts.push(o);save();leave()};
 }
 
 /* ---- Header / project columns ---- */
