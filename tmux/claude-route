@@ -125,12 +125,23 @@ _skipped = set()
 
 def sync_map(m, create_dirs=False):
     """Add board projects missing from the map (folder ~/projects/<slug> if it exists, or is created). Returns [(name, folder-or-None)]."""
-    have = {norm(clean(k)) for k in m["projects"]}
+    have = {norm(clean(k)): k for k in m["projects"]}
     added = []
     root = PROJECTS.resolve()
+    filled = False
     for p in board()["projects"]:
         name = clean(p["name"])  # the map key is typed into a terminal later, so store only the sanitized name
-        if not name or norm(name) in have:
+        if not name:
+            continue
+        if norm(name) in have:
+            # An entry made while its folder didn't exist yet (dir null) gets the folder as soon as it does, e.g. after `cc` made it.
+            ent = m["projects"][have[norm(name)]]
+            if isinstance(ent, dict) and not ent.get("dir"):
+                d = PROJECTS / slug(name)
+                if slug(name) and d.is_dir() and d.resolve().parent == root:
+                    ent["dir"] = str(d)
+                    filled = True
+                    added.append((name, d))
             continue
         s = slug(name)
         d = PROJECTS / s
@@ -145,7 +156,7 @@ def sync_map(m, create_dirs=False):
             d.mkdir(parents=True)
         m["projects"][name] = {"dir": str(d) if d.is_dir() else None, "also": []}
         added.append((name, d if d.is_dir() else None))
-    if added:
+    if added or filled:
         save_map(m)
     return added
 

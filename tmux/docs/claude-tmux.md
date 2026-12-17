@@ -45,7 +45,7 @@ tmux keys (prefix `Ctrl-b`): `c` new window, `n`/`p` next/previous, `1`-`9` jump
 |---|---|
 | `claude-route map` | Projects, their folders, and whether each has a live window |
 | `claude-route whoami [dir]` | The board project a folder belongs to |
-| `claude-route sync` | Add board projects that are missing from the map |
+| `claude-route sync` | Add board projects that are missing from the map, and fill in the folder of an entry that had none once `~/projects/<name>` exists (the watcher does this every minute) |
 | `claude-route ensure [project ...]` | Start a window for mapped projects that have none |
 | `claude-route send <ticket-id> [text]` | Tell that ticket's project Claude to work on it |
 | `claude-route dispatch` | One message per project that has selected tickets |

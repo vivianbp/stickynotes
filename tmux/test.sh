@@ -46,6 +46,14 @@ check "whoami from an 'also' folder" "$(cd "$HOME/projects/other" && python3 "$R
 check "whoami from an unmapped folder prints nothing" "[$(cd "$T" && python3 "$R" whoami)]" "[]"
 check "map lists both projects" "$(python3 "$R" map)" "Busy"
 
+# --- a project added before its folder exists gets the folder once it does (the map entry used to stay "dir": null forever)
+python3 -I -c "
+import json,sys; p=sys.argv[1]; b=json.load(open(p)); b['projects'].append({'id':'pl','name':'Late','desc':'','tickets':[]}); json.dump(b,open(p,'w'))" "$T/board.json"; sleep 1.2
+check "sync adds a project without a folder as dir null" "$(python3 "$R" sync)" "no folder"
+mkdir -p "$HOME/projects/late"
+check "sync fills in the folder once it exists" "$(python3 "$R" sync)" "$HOME/projects/late"
+check "the map now has the folder" "$(python3 "$R" map)" "$HOME/projects/late"
+
 # --- start windows with the real cc functions (ccdd) through claude-route ensure
 python3 "$R" ensure >"$T/ensure.log" 2>&1; sleep 3
 W="$(tmux list-windows -t claude -F '#{@ccdir}' 2>/dev/null)"
