@@ -70,7 +70,10 @@ dialog.wide .mdv{height:68vh}
 .mdv table{border-collapse:collapse}.mdv th,.mdv td{border:1px solid var(--line);padding:3px 8px}.mdv a{color:var(--acc)}
 .artta{width:100%;min-height:120px;height:40vh;max-height:80vh;resize:vertical;box-sizing:border-box;font-family:ui-monospace,monospace;font-size:13px}
 dialog.wide .artta{height:68vh}
-.toast{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);background:#000c;padding:8px 14px;border-radius:20px}
+#toasts{position:fixed;z-index:100;inset:auto 0 14px 0;width:100%;height:auto;margin:0;padding:0;border:0;background:none;overflow:visible;display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none}
+.toast{background:#000e;color:inherit;padding:8px 14px;border-radius:20px;max-width:90vw;animation:toastin .15s ease-out}
+@keyframes toastin{from{opacity:0;transform:translateY(8px)}}
+@media(prefers-reduced-motion:reduce){.toast{animation:none}}
 #cmenu{position:fixed;z-index:50;background:var(--col);color:var(--ink);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 20px #000a;padding:4px;min-width:170px;font-size:14px}
 #cmenu button{display:block;width:100%;text-align:left;background:none;border:0;padding:6px 10px;border-radius:5px;color:inherit;cursor:pointer}
 #cmenu button:hover{background:#ffffff1f}
@@ -224,7 +227,10 @@ async function poll(){
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const today=()=>new Date().toLocaleDateString("en-CA");
-function toast(t,ms){const d=document.createElement("div");d.className="toast";d.textContent=t;document.body.append(d);setTimeout(()=>d.remove(),ms||1800)}
+function toast(t,ms){let c=document.getElementById("toasts");if(!c){c=document.createElement("div");c.id="toasts";c.setAttribute("popover","manual");document.body.append(c)}
+  const d=document.createElement("div");d.className="toast";d.textContent=t;c.append(d);
+  try{c.hidePopover();c.showPopover()}catch(e){} /* re-show: moves the stack above any open modal dialog */
+  setTimeout(()=>{d.remove();if(!c.children.length)try{c.hidePopover()}catch(e){}},ms||1800)}
 function catColor(c){c=(c||"").trim().toLowerCase();if(!c)return CAT_NONE;const k=CATS.find(x=>x[0]===c);if(k)return k[1];let h=0;for(let i=0;i<c.length;i++)h=(h*31+c.charCodeAt(i))>>>0;return CUSTOM[h%CUSTOM.length]}
 function catOptions(){const used=new Set();S.projects.forEach(p=>p.tickets.forEach(x=>{const c=(x.category||"").trim();if(c)used.add(c)}));const known=new Set(CATS.map(c=>c[0]));return [...CATS.map(c=>c[0]),...[...used].filter(c=>!known.has(c.toLowerCase())).sort((a,b)=>a.localeCompare(b))]}
 function ask(msg,def,cb){const d=$("#dlg");d.innerHTML=`<label>${esc(msg)}</label><input id="aqv" value="${esc(def||"")}"><div class="spread"><span></span><span><button id="aqn">Cancel</button> <button class="pri" id="aqy" data-enter>OK</button></span></div>`;d.querySelector("#aqn").onclick=()=>dismiss();d.querySelector("#aqy").onclick=()=>{const v=d.querySelector("#aqv").value;d.close();cb(v)};if(!d.open)d.showModal()}
