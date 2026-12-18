@@ -739,9 +739,8 @@ class AIServers:
         if c and time.time() - c[0] < 30:
             return c[1], c[2]
         try:
-            st, b, _ = ai_request(srv["url"], "GET", "/api/tags", read_to=8)
-            names = [m["name"] for m in (json.loads(b).get("models") or [])] if st == 200 else []
-            err = ""  # any HTTP answer means the server is there (an OpenAI-compatible one may have no /api/tags)
+            names = ai_model_names(srv["url"])  # any HTTP answer means the server is there, even with no model list
+            err = ""
         except Exception as e:
             names, err = [], str(e) or e.__class__.__name__
         self._models[srv["id"]] = (time.time(), names, err)
@@ -761,6 +760,19 @@ def ai_request(base, method, sub, data=None, ctype="application/json", connect_t
         return r.status, r.read(), r.getheader("Content-Type") or "application/json"
     finally:
         conn.close()
+
+
+def ai_model_names(url):
+    """The model names a server lists: Ollama's /api/tags, else the OpenAI-style /v1/models (llama.cpp and friends); [] when it has
+    neither. Raises OSError when the server can't be reached."""
+    for sub, pick in (("/api/tags", lambda j: [m["name"] for m in j.get("models") or []]), ("/v1/models", lambda j: [m["id"] for m in j.get("data") or []])):
+        st, b, _ = ai_request(url, "GET", sub, read_to=8)
+        if st == 200:
+            try:
+                return pick(json.loads(b))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                pass
+    return []
 
 
 def same_model(a, b):
@@ -1087,9 +1099,8 @@ def make_handler(store, allowed_hosts, allowed_nets=(), ai=None):
                     return self.send(400, {"error": str(e)})
                 t0 = time.time()
                 try:
-                    st, b, _ = ai_request(url, "GET", "/api/tags", read_to=8)
-                    models = [m["name"] for m in (json.loads(b).get("models") or [])] if st == 200 else []
-                    out = {"ok": st == 200, "ms": int((time.time() - t0) * 1000), "models": models, "error": "" if st == 200 else "HTTP %d (is that an Ollama server?)" % st}
+                    models = ai_model_names(url)
+                    out = {"ok": True, "ms": int((time.time() - t0) * 1000), "models": models, "error": ""}
                 except Exception as e:
                     out = {"ok": False, "ms": 0, "models": [], "error": str(e) or e.__class__.__name__}
                 if srv:

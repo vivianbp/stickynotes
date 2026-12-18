@@ -11,8 +11,8 @@ spec.loader.exec_module(srv)
 
 class Fake:
     """A fake Ollama: models list, a chat answer naming itself, optional forced status for chat."""
-    def __init__(self, name, models=("m1",), chat_status=200, tags=True):
-        self.name, self.models, self.chat_status, self.tags, self.seen = name, list(models), chat_status, tags, []
+    def __init__(self, name, models=("m1",), chat_status=200, tags=True, v1=False):
+        self.name, self.models, self.chat_status, self.tags, self.v1, self.seen = name, list(models), chat_status, tags, v1, []
         me = self
 
         class H(BaseHTTPRequestHandler):
@@ -25,6 +25,8 @@ class Fake:
             def do_GET(self):
                 if self.path == "/api/tags" and me.tags:
                     return self.out(200, {"models": [{"name": m} for m in me.models]})
+                if self.path == "/v1/models" and me.v1:
+                    return self.out(200, {"data": [{"id": m, "object": "model"} for m in me.models]})
                 self.out(404, {"error": "nope"})
 
             def do_POST(self):
@@ -149,6 +151,14 @@ class Models(unittest.TestCase):
         self.assertEqual(chat(mk(("b", b.url, {})), model="whatever")[2], "b")
         self.assertEqual(b.seen[0]["model"], "whatever")
 
+    def test_openai_style_server_lists_models_through_v1_models(self):
+        b = Fake("B", models=["big-model", "small"], tags=False, v1=True)
+        self.addCleanup(b.stop)
+        self.assertEqual(srv.ai_model_names(b.url), ["big-model", "small"])
+        chat(mk(("a", dead_url(), {}), ("b", b.url, {})), model="gemma4:12b")
+        self.assertEqual(b.seen[0]["model"], "big-model")  # not on that server: its first model
+        self.assertEqual(srv.ai_model_names(Fake("C", tags=False).url), [])  # neither endpoint: no names, still reachable
+
     def test_default_model_prefers_first_servers_choice(self):
         b = Fake("B", models=["first", "second"])
         self.addCleanup(b.stop)
@@ -250,6 +260,10 @@ class Http(unittest.TestCase):
         self.assertTrue(next(s for s in view["servers"] if s["name"] == "live")["ok"])
         t = self.req("POST", "/ai/servers/test", {"url": self.fake.url})[1]
         self.assertEqual((t["ok"], t["models"]), (True, ["fm"]))
+        o = Fake("O", models=["oa"], tags=False, v1=True)
+        self.addCleanup(o.stop)
+        t = self.req("POST", "/ai/servers/test", {"url": o.url})[1]
+        self.assertEqual((t["ok"], t["models"]), (True, ["oa"]))
         t = self.req("POST", "/ai/servers/test", {"url": dead_url()})[1]
         self.assertFalse(t["ok"]); self.assertTrue(t["error"])
         self.assertEqual(self.req("POST", "/ai/servers/test", {"id": live})[1]["ok"], True)
