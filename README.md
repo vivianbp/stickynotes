@@ -22,6 +22,7 @@ Most task boards are built for teams, and most agent tools keep their to-do list
 - **Priorities.** Hold (0), low (1), normal (2, the default) or high (3). A ticket on hold is dimmed, skipped by "select all" and never handed to the agent.
 - **Simple notes.** A one-line (or one-paragraph) note with no extra fields, for quick things. Expand it to a full ticket later.
 - **Hide done / Hide hold.** Header buttons that tidy the columns (remembered per browser).
+- **Waiting on you / Just worked on.** Two extra columns at the left that appear only when they have something. **Waiting on you** gathers open tickets that need you: a plan-first plan that is ready for review, or a ticket where the agent set `waiting` (one line saying what it needs, e.g. an account or a decision; cleared with "Got it" in the ticket, or automatically when the ticket is done). **Just worked on** shows the tickets an agent changed in the last 24 hours (newest first, up to 12; **Clear** empties it). They are views only: every ticket also stays in its own project column.
 - **Reorder projects** with the project's ⋯ dialog (Move left / Move right).
 
 **Select for work, then press play.** Use "Select for work" in the header to pick notes (click a column header to pick all its open tickets). "work on selected" in your agent session then handles exactly those. Each column's ▶ button asks the agent that owns that project to start (see "Claude in tmux" below).
@@ -84,7 +85,7 @@ Then, in a Claude Code session:
 
 `get_selected` also takes `project` (return only that project's tickets) and `ticket` (just that one ticket, selected or not; this is what "Work on now" uses).
 
-The MCP tools: `list_projects`, `list_tickets`, `get_ticket`, `add_ticket`, `update_ticket`, `check_step`, `move_ticket`, `attach_artifact`, `log_to_ticket`, `add_project`, `select_tickets` and `get_selected`. `add_ticket` and `update_ticket` accept `priority` (0-3 or hold, low, normal, high), `mode` (auto or plan), `plan_state`, `subagent` (sonnet, haiku or off), `category`, `due` and `steps`. The endpoint is plain JSON-RPC over HTTP (POST `/mcp`), so any MCP client that supports streamable HTTP can use it.
+The MCP tools: `list_projects`, `list_tickets`, `get_ticket`, `add_ticket`, `update_ticket`, `check_step`, `move_ticket`, `attach_artifact`, `log_to_ticket`, `add_project`, `select_tickets` and `get_selected`. `add_ticket` and `update_ticket` accept `priority` (0-3 or hold, low, normal, high), `mode` (auto or plan), `plan_state`, `subagent` (sonnet, haiku or off), `waiting` (what the agent needs from you; empty clears it), `category`, `due` and `steps`. The endpoint is plain JSON-RPC over HTTP (POST `/mcp`), so any MCP client that supports streamable HTTP can use it.
 
 ## Security
 

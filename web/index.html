@@ -42,6 +42,10 @@ textarea{resize:vertical;min-height:70px}
 .addrow{display:flex;gap:6px;margin:0 10px 10px}.addrow button{flex:1}
 .note.simple{background:#f4f0dc;padding:8px 10px}.note.simple span{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap;word-break:break-word}
 .newcol{min-width:200px;align-self:flex-start}
+.col.virt{background:#2b2f3d;border:1px solid var(--line)}.col.virt.waiting .colh{border-bottom-color:#e0a93b}.col.virt.worked .colh{border-bottom-color:#6cc7b8}
+.col.virt .colh .t button{font-size:12px;padding:1px 8px}
+.note .proj{display:block;font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;opacity:.65;margin-bottom:2px}
+.note .why{display:block;margin-top:4px;font-size:12px;font-weight:600;color:#7a4b00;white-space:normal}
 .note.picked{outline:3px solid #4fc3f7;outline-offset:2px}
 .note.picked::after{content:"✓";position:absolute;top:-9px;right:-9px;width:20px;height:20px;border-radius:50%;background:#4fc3f7;color:#0b2230;font:700 13px/20px system-ui;text-align:center}
 body.selecting .colh{cursor:pointer}body.selecting .colh:hover{background:#4fc3f71f}
@@ -151,7 +155,7 @@ function migrate(o){ /* v1 (columns of tasks) -> v2 (projects of tickets) */
 function norm(s){
   s.v=2;s.agent=!!s.agent;s.chat=!!s.chat; /* planning chat is opt-in (needs an LLM) */ s.projects=Array.isArray(s.projects)?s.projects:[];
   if(!s.projects.some(p=>p.catchall))s.projects.unshift(newCatchall());
-  s.projects.forEach(p=>{p.id=safeId(p.id);p.desc=p.desc||"";p.tickets=p.tickets||[];p.tickets.forEach(t=>{t.id=safeId(t.id);t.criteria=t.criteria||[];t.artifacts=t.artifacts||[];t.chat=t.chat||[];t.due=t.due||"";t.category=t.category||"";t.desc=t.desc||"";t.kind=t.kind==="simple"?"simple":"full";delete t.glow;t.sub=t.sub===true?"sonnet":["sonnet","haiku"].includes(t.sub)?t.sub:"";t.mode=t.mode==="plan"?"plan":"";t.plan=t.mode==="plan"&&(t.plan==="ready"||t.plan==="approved")?t.plan:"";t.sel=!!t.sel;t.pri=Number.isInteger(t.pri)&&t.pri>=0&&t.pri<=3?t.pri:2})});
+  s.projects.forEach(p=>{p.id=safeId(p.id);p.desc=p.desc||"";p.tickets=p.tickets||[];p.tickets.forEach(t=>{t.id=safeId(t.id);t.criteria=t.criteria||[];t.artifacts=t.artifacts||[];t.chat=t.chat||[];t.due=t.due||"";t.category=t.category||"";t.desc=t.desc||"";t.kind=t.kind==="simple"?"simple":"full";delete t.glow;t.sub=t.sub===true?"sonnet":["sonnet","haiku"].includes(t.sub)?t.sub:"";t.mode=t.mode==="plan"?"plan":"";t.plan=t.mode==="plan"&&(t.plan==="ready"||t.plan==="approved")?t.plan:"";t.sel=!!t.sel;t.wait=typeof t.wait==="string"?t.wait.slice(0,200):"";t.worked=Number.isFinite(t.worked)&&t.worked>0&&t.worked<4e9?Math.floor(t.worked):0;t.pri=Number.isInteger(t.pri)&&t.pri>=0&&t.pri<=3?t.pri:2})});
   return s;
 }
 let S;
@@ -241,6 +245,20 @@ const busy=new Set();   // ticket ids with an LLM call in flight (runtime only)
 let cur=null;           // open ticket dialog: {id,tab,draft,draw}
 let selMode=false;      // "Select for work": clicks pick tickets (t.sel, synced so the MCP get_selected tool sees them)
 
+/* Dynamic columns (read-only views, shown only when they have something; the tickets stay in their project column too):
+   "Waiting on you" = open tickets with a reason in t.wait (agents set it over MCP) or a plan-first plan that is ready; "Just worked on" = tickets an agent changed over MCP in the last 24 h (t.worked). */
+const WORKED_SECS=86400;
+const waitWhy=t=>t.done?"":t.wait||(t.mode==="plan"&&t.plan==="ready"?"Plan ready for review":"");
+function dynCols(){const now=Date.now()/1000,w=[],j=[];
+  S.projects.forEach(p=>p.tickets.forEach(t=>{if(hideHold()&&t.pri===0&&!t.done)return;const y=waitWhy(t);
+    if(y)w.push({t,x:{proj:p.name,why:y}});else if(t.worked&&now-t.worked<WORKED_SECS)j.push({t,x:{proj:p.name,why:""}})}));
+  w.sort((a,b)=>(b.t.pri-a.t.pri)||(b.t.worked-a.t.worked));j.sort((a,b)=>b.t.worked-a.t.worked);return [w,j.slice(0,12)]}
+function virtCol(cls,title,tip,rows,clear){
+  const el=document.createElement("section");el.className="col virt "+cls;
+  el.innerHTML=`<div class="colh"><div class="t"><span>${title} <small style="color:var(--mut)">${rows.length}</small></span><span class="acts">${clear?'<button class="vclr" title="Remove these from this column (they stay in their projects)">Clear</button>':""}</span></div><div class="d">${tip}</div></div><div class="cards"></div>`;
+  const cards=el.querySelector(".cards");rows.forEach(r=>cards.append(noteEl(r.t,r.x)));
+  if(clear)el.querySelector(".vclr").onclick=()=>{rows.forEach(r=>{r.t.worked=0});save();render()};
+  return el}
 function render(){
   const sel=$("#ideaproj"),keep=sel.value||catchall().id;
   sel.innerHTML=S.projects.map(p=>`<option value="${esc(p.id)}" ${p.id===keep?"selected":""}>${esc(p.name)}</option>`).join("");
@@ -252,6 +270,9 @@ function render(){
   const nh=S.projects.reduce((n,p)=>n+p.tickets.filter(t=>!t.done&&t.pri===0).length,0),hb=$("#holdbtn");hb.textContent=(hideHold()?"Show hold":"Hide hold")+(nh?` (${nh})`:"");hb.classList.toggle("on",hideHold());
   const ab=$("#agentbtn");ab.textContent="Agent write: "+(S.agent?"on":"off");ab.classList.toggle("on",S.agent);
   const b=$("#board");const sx=b.scrollLeft;b.innerHTML="";
+  const [dw,dj]=dynCols();
+  if(dw.length)b.append(virtCol("waiting","⏳ Waiting on you","Needs something from you: an answer, a decision, a plan to review.",dw,false));
+  if(dj.length)b.append(virtCol("worked","✨ Just worked on","Changed by Claude in the last 24 hours.",dj,true));
   S.projects.forEach(p=>{
     const el=document.createElement("section");el.className="col";el.dataset.id=p.id;
     const open=p.tickets.filter(t=>!t.done&&!(hideHold()&&t.pri===0)).sort((a,b)=>(b.pri-a.pri)||(a.due||"9999").localeCompare(b.due||"9999")),dn=p.tickets.filter(t=>t.done);
@@ -276,7 +297,7 @@ function render(){
   const nc=document.createElement("button");nc.className="newcol";nc.textContent="+ Project";nc.onclick=()=>ask("Project name","",n=>{if(!n.trim())return;S.projects.push({id:uid(),name:n.trim(),desc:"",tickets:[]});save();render()});
   b.append(nc);b.scrollLeft=sx;
 }
-function noteEl(t){
+function noteEl(t,x){
   const n=document.createElement("div");const late=!t.done&&t.due&&t.due<today();
   n.className="note"+(t.sel&&t.pri>0?" picked":"")+(t.kind==="simple"?" simple":"")+(t.done?" done":"")+(late?" late":"")+(t.pri===0&&!t.done?" hold":"");n.draggable=true;
   const sb=t.sub&&!t.done?`<span class="prio sub ${t.sub}" title="Run fully in a ${t.sub} subagent">⚙ ${t.sub}</span>`:"";
@@ -287,6 +308,7 @@ function noteEl(t){
   const due=t.due?`<small class="due">${late?"⚠ ":"📅 "}${esc(new Date(t.due+"T00:00").toLocaleDateString(undefined,{month:"short",day:"numeric"}))}</small>`:"";
   if(t.kind==="simple")n.innerHTML=`${pb}${sb}${mb}<span>${esc(t.desc||t.title)}</span>${t.chat.length?`<small>💬 ${t.chat.length}</small>`:""}`;
   else n.innerHTML=`${pb}${sb}${mb}${busy.has(t.id)?'<span class="tag">⏳ Thinking…</span>':""}<b>${esc(t.title)}</b>${t.category?`<small>${esc(t.category)}</small>`:""}${due}${tot?`<small>☑ ${done}/${tot}</small>`:""}${t.artifacts.length?`<small>📎 ${t.artifacts.length}</small>`:""}${t.chat.length?`<small>💬 ${t.chat.length}</small>`:""}${tot?`<div class="bar"><i style="width:${done/tot*100}%"></i></div>`:""}`;
+  if(x){n.insertAdjacentHTML("afterbegin",`<small class="proj">${esc(x.proj)}</small>`);if(x.why)n.insertAdjacentHTML("beforeend",`<small class="why">⏳ ${esc(x.why)}</small>`)}
   n.addEventListener("dragstart",e=>e.dataTransfer.setData("text/plain",t.id));
   n.onclick=()=>{if(selMode){t.sel=!t.sel;save();render();return}openTicket(t.id)};
   n.addEventListener("contextmenu",e=>ticketMenu(e,t));
@@ -390,12 +412,14 @@ function execPlan(t){
   t.plan="approved";t.sel=false;save();render();workNow(t)
 }
 function planBlock(t){
-  if(t.mode!=="plan")return "";
+  const w=t.wait&&!t.done?`<div class="planbox ready"><div>⏳ Waiting on you: ${esc(t.wait)}</div><div class="spread" style="margin-top:6px"><span></span><button id="f_wclr" title="Remove it from the Waiting on you column">Got it</button></div></div>`:"";
+  if(t.mode!=="plan")return w;
   const hint=t.plan==="ready"?"The plan is written (see its plan.md artifact). Edit it or add notes in the log, then:":t.plan==="approved"?"Approved: Claude carries the plan out.":"Not planned yet: select the ticket or use Work on now, and Claude writes a plan instead of doing the work.";
-  return `<div class="planbox ${t.plan||"none"}"><div>${hint}</div><div class="spread" style="margin-top:6px"><span>${t.plan==="ready"?'<button class="pri" id="f_exec">▶ Execute plan</button>':""}</span>${t.plan?'<button id="f_replan" title="Throw the plan away and have Claude plan again">↺ Plan again</button>':"<span></span>"}</div></div>`
+  return w+`<div class="planbox ${t.plan||"none"}"><div>${hint}</div><div class="spread" style="margin-top:6px"><span>${t.plan==="ready"?'<button class="pri" id="f_exec">▶ Execute plan</button>':""}</span>${t.plan?'<button id="f_replan" title="Throw the plan away and have Claude plan again">↺ Plan again</button>':"<span></span>"}</div></div>`
 }
 function planWire(d,t,redraw){
   const m=d.querySelector("#f_mode");if(m)m.onchange=e=>{t.mode=e.target.value==="plan"?"plan":"";if(!t.mode)t.plan="";save();render();redraw()};
+  const wc=d.querySelector("#f_wclr");if(wc)wc.onclick=()=>{t.wait="";save();render();redraw()};
   const x=d.querySelector("#f_exec");if(x)x.onclick=()=>{execPlan(t);redraw()};
   const r=d.querySelector("#f_replan");if(r)r.onclick=()=>{t.plan="";save();render();redraw()}
 }

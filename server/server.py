@@ -133,6 +133,9 @@ def norm(s):
             t["mode"] = clamp_mode(t.get("mode"))  # "" auto, "plan" = plan first, then wait for "Execute plan"
             t["plan"] = clamp_plan(t.get("plan"), t["mode"])  # "", "ready", "approved"
             t["sub"] = clamp_sub(t.get("sub"))  # "run fully in a subagent": "" off, "sonnet" or "haiku" = the model of the fresh subagent that does the whole ticket
+            t["wait"] = str_or(t.get("wait"))[:200]  # why the ticket waits on the user ("" = not waiting); shown in the "Waiting on you" column
+            w = t.get("worked")
+            t["worked"] = int(w) if isinstance(w, (int, float)) and not isinstance(w, bool) and 0 < w < 4e9 else 0  # epoch seconds of the last agent (MCP) change
             t.pop("glow", None)  # the "agent edited this" highlight was removed; drop old flags
     return s
 
@@ -246,13 +249,25 @@ def find_project(b, name):
     raise ToolError(f"No project named '{name}'. Projects: " + ", ".join(p["name"] for p in b["projects"]))
 
 
+def touch(t):
+    """Remember that an agent just changed this ticket (feeds the page's "Just worked on" column)."""
+    t["worked"] = int(time.time())
+
+
+def waiting_reason(t):
+    if t["done"]:
+        return ""
+    return t.get("wait") or ("Plan ready for review" if t.get("mode") == "plan" and t.get("plan") == "ready" else "")
+
+
 def summary(p, t):
     done = sum(1 for c in t["criteria"] if c.get("done"))
     return {"id": t["id"], "kind": t["kind"], "project": p["name"], "title": t["title"], "category": t["category"], "due": t["due"],
             "done": t["done"], "overdue": bool(t["due"] and not t["done"] and t["due"] < today()),
             "steps": f"{done}/{len(t['criteria'])}", "artifacts": len(t["artifacts"]), "chat_messages": len(t["chat"]),
             "selected": t["sel"], "priority": t["pri"], "priority_name": PRI_NAMES[t["pri"]], "subagent": t["sub"] or False,
-            "mode": t["mode"] or "auto", "plan_state": t["plan"] or ("none" if t["mode"] else None)}
+            "mode": t["mode"] or "auto", "plan_state": t["plan"] or ("none" if t["mode"] else None),
+            "waiting_on_user": waiting_reason(t) or False}
 
 
 def check_due(v):
@@ -286,6 +301,13 @@ def apply_fields(t, a):
         t["kind"] = "simple" if a["kind"] == "simple" else "full"
     if "done" in a:
         t["done"] = bool(a["done"])
+        if t["done"]:
+            t["wait"] = ""  # finished: nothing left to wait for
+    if "waiting" in a:
+        v = a["waiting"]
+        if not (v is None or isinstance(v, (bool, str))) or v is True:
+            raise ToolError("waiting must be a short text saying what you need from the user, or an empty string/false to clear it")
+        t["wait"] = (v or "").strip()[:200] if isinstance(v, str) else ""
     if "mode" in a:
         v = a["mode"]
         if not (isinstance(v, str) and v.strip().casefold() in ("auto", "plan", "")):
@@ -415,6 +437,7 @@ def t_add_ticket(st, a):
         t = {"id": uid(), "kind": "full", "title": str(a["title"])[:120], "category": "", "desc": "", "due": "", "done": False,
              "criteria": [], "artifacts": [], "chat": [], "pri": 2, "sub": "", "mode": "", "plan": ""}
         apply_fields(t, a)
+        touch(t)
         p["tickets"].append(t)
         return {"created": t["id"], "project": p["name"]}
     return st.edit(go)
@@ -424,6 +447,7 @@ def t_update_ticket(st, a):
     def go(b):
         p, t = find_ticket(b, a.get("id", ""))
         apply_fields(t, a)
+        touch(t)
         return summary(p, t)
     return st.edit(go)
 
@@ -435,6 +459,7 @@ def t_check_step(st, a):
         if not isinstance(i, int) or not 0 <= i < len(t["criteria"]):
             raise ToolError(f"index must be 0..{len(t['criteria']) - 1}")
         t["criteria"][i]["done"] = bool(a.get("done", True))
+        touch(t)
         return summary(p, t)
     return st.edit(go)
 
@@ -446,6 +471,7 @@ def t_move_ticket(st, a):
         if dest is not p:
             p["tickets"].remove(t)
             dest["tickets"].append(t)
+        touch(t)
         return summary(dest, t)
     return st.edit(go)
 
@@ -458,6 +484,7 @@ def t_attach(st, a):
         p, t = find_ticket(b, a.get("id", ""))
         t["artifacts"] = [x for x in t["artifacts"] if x["name"] != a["name"]]
         t["artifacts"].append({"name": str(a["name"]), "text": str(a["text"])})
+        touch(t)
         return {"attached": a["name"], "ticket": t["id"]}
     return st.edit(go)
 
@@ -469,6 +496,7 @@ def t_log(st, a):
     def go(b):
         p, t = find_ticket(b, a.get("id", ""))
         t["chat"].append({"role": "assistant", "text": str(a["text"])})
+        touch(t)
         return {"logged": True, "chat_messages": len(t["chat"])}
     return st.edit(go)
 
@@ -496,6 +524,7 @@ TICKET_FIELDS = dict(
     mode={"type": "string", "enum": ["auto", "plan"], "description": "\"auto\" (default): the session just does the work. \"plan\": plan first (write plan.md, don't implement) and wait until the user presses Execute plan."},
     plan_state={"type": "string", "enum": ["none", "ready", "approved"], "description": "Only for mode=plan tickets. Set \"ready\" once the plan is written (plan.md attached); the user's Execute plan button sets \"approved\". Leave \"approved\" alone."},
     subagent={"description": "'Run fully in a subagent': \"sonnet\" or \"haiku\" = a fresh subagent of that model does the whole ticket from a self-contained brief (cheaper: it doesn't need this session's context; haiku for simple mechanical work). false or \"off\" = the session does it. true means sonnet. The subagent has no board access, so the session logs the details to the ticket.", "enum": [True, False, "sonnet", "haiku", "off"]},
+    waiting={"type": "string", "description": "Set when the ticket is blocked on something only the user can do (an account, hardware, a decision): one short line saying what you need. It then shows in the board's \"Waiting on you\" column. Empty string clears it (also cleared when the ticket is marked done). A plan-first ticket with plan_state=ready shows there by itself."},
     kind={"type": "string", "enum": ["full", "simple"], "description": "'simple' = a note with only a description (title is just its first line); 'full' adds category, due date, steps, artifacts. update_ticket kind=full expands a simple one."})
 ID = {"type": "string", "description": "Ticket id from list_tickets."}
 
@@ -515,7 +544,7 @@ TOOLS = {
     "get_ticket": (t_get_ticket, "Full ticket: description, numbered steps, artifacts (e.g. plan.md) and recent planning chat.", schema({"id": ID}, ["id"])),
     "add_ticket": (t_add_ticket, "Create a ticket (use kind=simple for a quick description-only task). Goes to Catchall unless 'project' names an existing project.",
                    schema({"project": STR, **TICKET_FIELDS}, ["title"])),
-    "update_ticket": (t_update_ticket, "Change any of: title, category, due, desc, steps (full list), done, priority (0 hold .. 3 high).", schema({"id": ID, **TICKET_FIELDS}, ["id"])),
+    "update_ticket": (t_update_ticket, "Change any of: title, category, due, desc, steps (full list), done, priority (0 hold .. 3 high), waiting (what you need from the user).", schema({"id": ID, **TICKET_FIELDS}, ["id"])),
     "check_step": (t_check_step, "Tick or untick one step by index (see get_ticket).",
                    schema({"id": ID, "index": {"type": "integer"}, "done": {"type": "boolean"}}, ["id", "index"])),
     "move_ticket": (t_move_ticket, "Move a ticket to another project by name.", schema({"id": ID, "project": STR}, ["id", "project"])),
@@ -552,7 +581,7 @@ WORK = """Work on the tickets I selected on my sticky-notes board.
 4. Work through the tickets in the order given (highest priority first; priority 3 high, 2 normal, 1 low; priority 0 = on hold, those are never included, only listed under `held`: leave them alone). As each step is done, check_step it. When a ticket is finished: update_ticket done=true, log_to_ticket a one-line summary of what changed, and select_tickets selected=false.
 4b. A ticket with `subagent: "sonnet"` or `subagent: "haiku"` ("Run fully in a subagent") is work that doesn't need this session's context, so don't do it here. Start ONE fresh subagent for the whole ticket (Agent tool, with the model named in `subagent`, not a fork). Sonnet is for real work (code changes, tests, research); Haiku is for simple, mechanical or lookup-style tickets, so if a Haiku ticket turns out to need judgement, say so in the log and redo it with Sonnet or yourself. Give it a self-contained brief: the ticket's title, description, steps and artifacts, the project folder and a pointer to that folder's CLAUDE.md, and the rules it must follow (no pushing, releasing, deleting or spending; report what it did, which files it changed, which commands and tests it ran and what is left). It has no board access (don't give it the stickynotes tools; you speak for it). When it returns, review its report, check_step the steps that are really done, and log_to_ticket the details, since the log is where I read what happened: what it did, which model ran it, files changed, test results, open questions. Only mark the ticket done and unselect it once you have checked the result; if it came back unfinished or wrong, say so in the log, leave it selected and do the rest yourself or re-brief it once.
 4c. A ticket with `mode: "plan"` is plan first, then I review. Look at its `plan_state`. "none": do NOT implement anything. Read enough of the project to plan it properly, then update_ticket with a clear description and 3-8 concrete steps, attach_artifact a plan.md (Goal, Steps, Files, Risks, Open questions), log_to_ticket a short summary of the plan, set update_ticket plan_state="ready" and select_tickets selected=false (it waits for me, not for you). Don't mark it done. "ready": I haven't pressed Execute plan yet, so leave it alone and say in your report that it's waiting for me. "approved": I accepted the plan: read its plan.md artifact and my latest chat/log messages (they may amend it), carry the plan out like any other ticket (steps, check_step, subagent rules above), and when it is really finished mark it done, log what changed and unselect it. If the plan turns out wrong while you work, stop, log why, set plan_state="none" and leave it for another planning pass. A ticket with `mode: "auto"` (the default) needs none of this: just do the work.
-5. A ticket that needs something only I can do (an account, hardware, a decision): log_to_ticket what's needed, leave it selected, and move on.
+5. A ticket that needs something only I can do (an account, hardware, a decision): log_to_ticket what's needed, set update_ticket waiting="<one line: what you need from me>" (it then shows in the board's "Waiting on you" column), leave it selected, and move on. When you pick it up again after I've answered, clear it with waiting="".
 6. Ask before anything risky or outward-facing (pushing, releasing, deleting, spending money), unless the project's own rules allow it.
 7. Finish with a short report per ticket: done, partly done, or blocked and why. Mention selected tickets that belong to other projects."""
 
