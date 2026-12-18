@@ -113,8 +113,17 @@ Settings for the Docker setup live in `.env` (git-ignored; copy `.env.example`).
 | `STICKY_AI_MODEL` | Default model name for the planning chat (else the upstream's first model). |
 | `STICKY_AI_THINK` | `1` lets the model "think" by default (a per-browser setting overrides it). |
 | `STICKY_AI_UI` | A link to the AI server's own web UI, shown in the settings. |
+| `STICKY_FILES_URL` | Optional. Address of the `stickyfiles` service (below) so the planning chat's model can read files. Off when empty. |
+| `COMPOSE_PROFILES` | Set to `files` to start the `stickyfiles` container with the rest. |
+| `STICKY_FILES_NAME_1..3`, `STICKY_FILES_DIR_1..3` | Up to three folders `stickyfiles` may read, and the root name the model sees for each. |
 
 To use a local model: set `STICKY_AI_UPSTREAM`, run `docker compose up -d` to recreate the container, `ollama pull <model>`, and tick "Planning chat" in the settings. The proxy forwards only chat completions, the model list and version calls (no pull or delete) and sits behind the same client guard as the board.
+
+### Letting the model read files (optional)
+
+`files/` is a small read-only file service. With it on, the planning chat's model can list folders, read text files and search them (tools `list_dir`, `read_file`, `search`), so "plan this using the README in that project" works. Turn it on in `.env`: `COMPOSE_PROFILES=files`, `STICKY_FILES_URL=http://stickyfiles:8788`, and one to three `STICKY_FILES_DIR_n` / `STICKY_FILES_NAME_n` pairs; then `docker compose up -d --build`, and tick "Let the model read files on the server" in the page's settings (per browser, off by default). The ticket log then lists every file the model read.
+
+What keeps it safe: the folders are mounted read-only into a separate container with no published port, the service has no verb that writes anything, every path is resolved (symlinks included) and must stay inside its root, and names like `.env*`, `*.cred`, `*.key`, `*.pem`, `.ssh`, `.git`, `id_*` or anything containing `secret`, `token` or `password` are never listed, read or searched. Reads and results are size-capped. Two limits remain: text in a file can try to steer the model (the proxy tells it to treat file text as data, but a small model can still be fooled), and there is no login anywhere, so anyone who can reach the board server can ask the model about the mounted folders. Mount only what you would be fine with them reading. Tests: `python3 -I files/test.py` (the service) and `python3 -I files/test_loop.py` (the tool loop against a stand-in model). With Ollama the model's context is small (4096 tokens by default), so file text is capped at about 7,000 characters per request.
 
 ## Android app
 

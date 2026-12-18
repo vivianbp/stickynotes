@@ -16,6 +16,26 @@ services:
     ports: ["${STICKY_PUBLISH:-127.0.0.1:8787}:8787"]
     volumes: ["${HOME}/.local/share/stickynotes:/data"]
     networks: [sticky]
+  # Optional (profile "files"): lets the planning chat's local model read files. Read-only mounts of the folders in .env, no published port;
+  # only the stickynotes container (same network) can reach it. Enable with COMPOSE_PROFILES=files and STICKY_FILES_URL=http://stickyfiles:8788 in .env.
+  stickyfiles:
+    profiles: ["files"]
+    build: ./files
+    container_name: stickyfiles
+    restart: unless-stopped
+    user: "${STICKY_UID:-1000}:${STICKY_GID:-100}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      FILES_HOST: 0.0.0.0
+      FILES_ALLOW_FROM: 172.31.87.0/24
+      STICKY_FILES_ROOTS: "${STICKY_FILES_NAME_1:-}=/data/1,${STICKY_FILES_NAME_2:-}=/data/2,${STICKY_FILES_NAME_3:-}=/data/3"
+    volumes:
+      - "${STICKY_FILES_DIR_1:-./files/empty}:/data/1:ro"
+      - "${STICKY_FILES_DIR_2:-./files/empty}:/data/2:ro"
+      - "${STICKY_FILES_DIR_3:-./files/empty}:/data/3:ro"
+    networks: [sticky]
 networks:
   sticky:
     ipam:

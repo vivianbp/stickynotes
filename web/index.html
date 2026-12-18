@@ -620,6 +620,7 @@ if(/^https?:$/.test(location.protocol))fetch("ai/config").then(r=>r.ok?r.json():
 const TICKET_SCHEMA={type:"object",properties:{reply:{type:"string"},ticket:{type:"object",properties:{title:{type:"string"},category:{type:"string"},due:{type:"string"},desc:{type:"string"},criteria:{type:"array",items:{type:"string"}},add_criteria:{type:"array",items:{type:"string"}},spec:{type:"string"}}}},required:["reply"]};
 const thinkOn=()=>{const v=lsGet("sn.think");return v==null?!!(AI&&AI.think):v==="1"};
 const aiModel=()=>lsGet("sn.model")||(AI&&AI.model)||"";
+const filesOn=()=>!!(AI&&AI.files)&&lsGet("sn.files")==="1";
 async function llm(prompt,schema){
   let sample=null;
   try{sample=window.claude?await window.claude.use("sample"):null}catch(e){}
@@ -628,10 +629,10 @@ async function llm(prompt,schema){
     const model=aiModel();if(!model)throw new Error("NOMODEL");
     const think=thinkOn(),t0=Date.now();
     // Thinking off (the default) uses reasoning_effort "none", which is what switches Qwen3/Gemma reasoning off on Ollama's OpenAI endpoint.
-    const r=await fetch("ai/v1/chat/completions",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({model,stream:false,temperature:.3,...(think?{}:{reasoning_effort:"none"}),response_format:schema?{type:"json_schema",json_schema:{name:"reply",schema}}:{type:"json_object"},messages:[{role:"user",content:prompt+(think?"":"\n/no_think")}]})});
+    const r=await fetch("ai/v1/chat/completions",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({model,stream:false,temperature:.3,...(think?{}:{reasoning_effort:"none"}),...(filesOn()?{stickyfiles:true}:{}),response_format:schema?{type:"json_schema",json_schema:{name:"reply",schema}}:{type:"json_object"},messages:[{role:"user",content:prompt+(think?"":"\n/no_think")}]})});
     if(!r.ok)throw new Error("AI server answered "+r.status);
     const j=await r.json(),m=j.choices[0].message;
-    LAST={model,think,s:(Date.now()-t0)/1000,tok:(j.usage||{}).completion_tokens||0,thought:!!(m.reasoning||m.reasoning_content)};
+    LAST={model,think,s:(Date.now()-t0)/1000,tok:(j.usage||{}).completion_tokens||0,thought:!!(m.reasoning||m.reasoning_content),files:Array.isArray(j.files_read)?j.files_read:[]};
     return String(m.content).replace(/<think>[\s\S]*?<\/think>/g,"").trim();
   }
   const key=lsGet("sn.key");if(!key)throw new Error("NOKEY");
@@ -679,7 +680,7 @@ Be specific and keep the plan as small as the task allows.`;
     const ch=[];for(const k of["title","category","due","desc"])if(t[k]!==b0[k])ch.push(k);
     {const a=t.criteria.map(c=>c.text),added=a.filter(x=>!b0.steps.includes(x)).length,gone=b0.steps.filter(x=>!a.includes(x)).length;if(added)ch.push("+"+added+" step"+(added>1?"s":""));if(gone)ch.push("−"+gone+" step"+(gone>1?"s":""))}
     if(((t.artifacts.find(a=>a.name==="plan.md")||{}).text||"")!==b0.plan)ch.push("plan.md");
-    t.chat.push({role:"assistant",text:String(o.reply||"Updated the ticket.")+(ch.length?"\n\n✎ Changed: "+ch.join(", "):"")+(LAST?"\n"+LAST.model+" · "+LAST.s.toFixed(1)+" s · "+LAST.tok+" tokens"+(LAST.think?" · thinking on":""):"")});
+    t.chat.push({role:"assistant",text:String(o.reply||"Updated the ticket.")+(ch.length?"\n\n✎ Changed: "+ch.join(", "):"")+(LAST&&LAST.files.length?"\n📂 Files: "+LAST.files.join("; "):"")+(LAST?"\n"+LAST.model+" · "+LAST.s.toFixed(1)+" s · "+LAST.tok+" tokens"+(LAST.think?" · thinking on":""):"")});
   }catch(e){
     {const g=find(t.id);if(!g){busy.delete(t.id);render();return}t=g.t}
     if(e.message==="NOMODEL"){t.chat.push({role:"error",text:"The local AI server has no model yet. Pull one in Ollama (for example qwen3:8b) or set a model name in ⚙ settings, then send again."});busy.delete(t.id);save();render();refreshDlg(t.id);return}
@@ -691,11 +692,11 @@ Be specific and keep the plan as small as the task allows.`;
 function settings(){const d=$("#dlg");d.innerHTML=`<b>Settings</b>
   <div class="row" style="margin-top:12px"><input type="checkbox" id="sc" ${S.chat?"checked":""}><label style="margin:0;font-size:14px;color:var(--ink)" for="sc">Planning chat (experimental)</label></div>
   <small style="color:var(--mut)">Lets an LLM draft and refine tickets in a per-ticket chat. Off by default: it needs an LLM (the local AI server below when this server has one, Claude inside claude.ai, or the API key). When off, "Add" just creates a ticket, and a "Log" tab still shows notes Claude leaves through the MCP server.</small>
-  ${AI&&AI.enabled?`<label>Local AI (Ollama through this server) — used first. Model name:</label><input id="am" value="${esc(lsGet("sn.model")||"")}" placeholder="${esc(AI.model||"no model installed yet")}"><div class="row" style="margin-top:8px"><input type="checkbox" id="at" ${thinkOn()?"checked":""}><label style="margin:0;font-size:14px;color:var(--ink)" for="at">Let the model think (slower, sometimes better plans)</label></div>${AI.ui?`<small><a href="${esc(AI.ui)}" target="_blank" rel="noopener" style="color:var(--mut)">Open the AI server's own web UI</a></small>`:""}`:""}
+  ${AI&&AI.enabled?`<label>Local AI (Ollama through this server) — used first. Model name:</label><input id="am" value="${esc(lsGet("sn.model")||"")}" placeholder="${esc(AI.model||"no model installed yet")}"><div class="row" style="margin-top:8px"><input type="checkbox" id="at" ${thinkOn()?"checked":""}><label style="margin:0;font-size:14px;color:var(--ink)" for="at">Let the model think (slower, sometimes better plans)</label></div>${AI.files?`<div class="row" style="margin-top:8px"><input type="checkbox" id="af" ${lsGet("sn.files")==="1"?"checked":""}><label style="margin:0;font-size:14px;color:var(--ink)" for="af">Let the model read files on the server (read-only; the log lists what it read)</label></div>`:""}${AI.ui?`<small><a href="${esc(AI.ui)}" target="_blank" rel="noopener" style="color:var(--mut)">Open the AI server's own web UI</a></small>`:""}`:""}
   <label>Anthropic API key — only used by the planning chat outside Claude. Stored on this device only and sent only to api.anthropic.com.</label><input id="ak" type="password" value="${esc(lsGet("sn.key")||"")}" placeholder="sk-ant-…">
   <div class="spread"><small id="ver" style="color:var(--mut)"></small><span><button onclick="dismiss()">Cancel</button> <button class="pri" id="aks" data-enter>Save</button></span></div>`;
   if(remote)fetch("/api/version").then(r=>r.json()).then(v=>{const e=d.querySelector("#ver");if(e)e.textContent="Sticky Notes v"+v.version+(v.rev?" · "+v.rev:"")}).catch(()=>{});
-  d.querySelector("#aks").onclick=()=>{try{localStorage.setItem("sn.key",d.querySelector("#ak").value.trim());const m=d.querySelector("#am");if(m)localStorage.setItem("sn.model",m.value.trim());const at=d.querySelector("#at");if(at)localStorage.setItem("sn.think",at.checked?"1":"0")}catch(e){}S.chat=d.querySelector("#sc").checked;save();d.close();render();toast("Saved")};if(!d.open)d.showModal()}
+  d.querySelector("#aks").onclick=()=>{try{localStorage.setItem("sn.key",d.querySelector("#ak").value.trim());const m=d.querySelector("#am");if(m)localStorage.setItem("sn.model",m.value.trim());const at=d.querySelector("#at");if(at)localStorage.setItem("sn.think",at.checked?"1":"0");const af=d.querySelector("#af");if(af)localStorage.setItem("sn.files",af.checked?"1":"0")}catch(e){}S.chat=d.querySelector("#sc").checked;save();d.close();render();toast("Saved")};if(!d.open)d.showModal()}
 $("#gear").onclick=settings;
 $("#idea").onsubmit=e=>{e.preventDefault();const i=$("#ideain"),v=i.value.trim();if(!v)return;i.value="";
   const p=S.projects.find(x=>x.id===$("#ideaproj").value)||catchall();
