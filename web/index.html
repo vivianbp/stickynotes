@@ -21,7 +21,17 @@ button.pri{background:var(--acc);color:#222;border-color:var(--acc);font-weight:
 button.on{background:#3b8f5a;border-color:#3b8f5a}
 input,textarea,select{background:#161a24;border:1px solid var(--line);border-radius:8px;padding:7px 9px;width:100%}
 textarea{resize:vertical;min-height:70px}
-#board{flex:1;display:flex;gap:12px;padding:12px;overflow:auto;align-items:flex-start;scroll-snap-type:x proximity}
+#wrap{flex:1;display:flex;min-height:0}
+#side{width:150px;flex:none;overflow:auto;padding:8px 6px;border-right:1px solid var(--line);background:#1a1f2b;display:flex;flex-direction:column;gap:2px}
+#side[hidden]{display:none}
+#side button{background:none;border:0;border-radius:6px;padding:6px 8px;text-align:left;display:flex;justify-content:space-between;gap:6px;overflow:hidden;white-space:nowrap}
+#side button .nm{overflow:hidden;text-overflow:ellipsis}
+#side button .n{color:var(--mut);font-size:12px;flex:none}
+#side button:hover{background:var(--col)}
+#side button.act{background:var(--col);box-shadow:inset 3px 0 var(--acc)}
+#side .sep{border-top:1px solid var(--line);margin:4px 0}
+.col.flash{outline:2px solid var(--acc)}
+#board{flex:1;min-width:0;display:flex;gap:12px;padding:12px;overflow:auto;align-items:flex-start;scroll-snap-type:x proximity}
 .col{background:var(--col);border-radius:12px;min-width:270px;width:270px;max-height:100%;display:flex;flex-direction:column;scroll-snap-align:start}
 .col.over{outline:2px dashed var(--acc)}
 .colh{padding:10px 12px;border-bottom:1px solid var(--line)}
@@ -107,6 +117,7 @@ dialog.wide .artta{height:68vh}
   <h1>🗒️ Sticky Notes <small id="sync" style="color:var(--mut);font-weight:400"></small></h1>
   <button id="selbtn" title="Pick tickets for Claude: then say &quot;work on selected&quot; or &quot;plan stickynotes&quot;">☑ Select for work</button>
   <button id="selclr" hidden>Clear selection</button>
+  <button id="sidebtn" title="Show or hide the project list on the left; click a project to jump to its column (this browser only)">☰ Projects</button>
   <button id="donebtn" title="Hide or show finished tickets in every column (this browser only)">Hide done</button>
   <button id="holdbtn" title="Hide or show tickets on hold (priority 0) in every column (this browser only)">Hide hold</button>
   <button id="agentbtn" title="Allow the agent API (window.stickynotes) to write">Agent write: off</button>
@@ -115,7 +126,7 @@ dialog.wide .artta{height:68vh}
   <button id="imp">Import</button>
 </header>
 <form id="idea"><select id="ideaproj" title="Project for the new ticket"></select><input id="ideain" placeholder="💡 Add a task or idea" autocomplete="off"><button type="button" id="mic" hidden title="Dictate">🎤</button><button class="pri" id="ideago">Add</button><button type="button" id="gear" title="Settings">⚙</button></form>
-<div id="board"></div>
+<div id="wrap"><nav id="side" aria-label="Projects" hidden></nav><div id="board"></div></div>
 
 <dialog id="dlg"></dialog>
 <dialog id="cfm"><p>Discard your unsaved changes?</p><div class="spread"><span></span><span><button id="cfmk" autofocus>Keep editing</button> <button class="pri" id="cfmy">Discard</button></span></div></dialog>
@@ -254,11 +265,31 @@ function dynCols(){const now=Date.now()/1000,w=[],j=[];
     if(y)w.push({t,x:{proj:p.name,why:y}});else if(t.worked&&now-t.worked<WORKED_SECS)j.push({t,x:{proj:p.name,why:""}})}));
   w.sort((a,b)=>(b.t.pri-a.t.pri)||(b.t.worked-a.t.worked));j.sort((a,b)=>b.t.worked-a.t.worked);return [w,j.slice(0,12)]}
 function virtCol(cls,title,tip,rows,clear){
-  const el=document.createElement("section");el.className="col virt "+cls;
+  const el=document.createElement("section");el.className="col virt "+cls;el.dataset.key=cls;el.dataset.nm=title;el.dataset.n=rows.length;
   el.innerHTML=`<div class="colh"><div class="t"><span>${title} <small style="color:var(--mut)">${rows.length}</small></span><span class="acts">${clear?'<button class="vclr" title="Remove these from this column (they stay in their projects)">Clear</button>':""}</span></div><div class="d">${tip}</div></div><div class="cards"></div>`;
   const cards=el.querySelector(".cards");rows.forEach(r=>cards.append(noteEl(r.t,r.x)));
   if(clear)el.querySelector(".vclr").onclick=()=>{rows.forEach(r=>{r.t.worked=0});save();render()};
   return el}
+function sideOn(){try{return localStorage.getItem("sn.side")==="1"}catch(e){return false}}
+function sideRender(){  // thin project list; built from the columns on screen so it always matches them
+  const sd=$("#side"),on=sideOn();sd.hidden=!on;$("#sidebtn").classList.toggle("on",on);if(!on)return;
+  const cols=[...$("#board").querySelectorAll(".col")];sd.innerHTML="";
+  cols.forEach((c,i)=>{
+    if(i&&c.classList.contains("virt")===false&&cols[i-1].classList.contains("virt")){const h=document.createElement("div");h.className="sep";sd.append(h)}
+    const b=document.createElement("button");b.dataset.key=c.dataset.key;b.title=c.dataset.nm;
+    b.innerHTML=`<span class="nm">${esc(c.dataset.nm)}</span><span class="n">${esc(c.dataset.n||"")}</span>`;
+    b.onclick=()=>goCol(c.dataset.key);sd.append(b)});
+  sideAct()}
+let sideKey="";  // the project last clicked in the list; stays highlighted while its column is in view (the last columns can't scroll to the left edge)
+function sideAct(){  // highlight the column that is first in view
+  if(!sideOn())return;const b=$("#board"),br=b.getBoundingClientRect(),bl=br.left,cs=[...b.querySelectorAll(".col")];
+  const k=sideKey&&cs.find(c=>c.dataset.key===sideKey),kr=k&&k.getBoundingClientRect();
+  const c=(kr&&kr.left<br.right-40&&kr.right>bl+40)?k:cs.find(c=>c.getBoundingClientRect().right>bl+40);
+  $("#side").querySelectorAll("button").forEach(x=>x.classList.toggle("act",!!c&&x.dataset.key===c.dataset.key))}
+function goCol(key){
+  sideKey=key;const b=$("#board"),el=[...b.querySelectorAll(".col")].find(c=>c.dataset.key===key);if(!el)return;
+  const left=b.scrollLeft+el.getBoundingClientRect().left-b.getBoundingClientRect().left-12;
+  b.scrollTo({left:Math.max(0,left),behavior:"smooth"});el.classList.add("flash");setTimeout(()=>el.classList.remove("flash"),900)}
 function render(){
   const sel=$("#ideaproj"),keep=sel.value||catchall().id;
   sel.innerHTML=S.projects.map(p=>`<option value="${esc(p.id)}" ${p.id===keep?"selected":""}>${esc(p.name)}</option>`).join("");
@@ -274,8 +305,8 @@ function render(){
   if(dw.length)b.append(virtCol("waiting","⏳ Waiting on you","Needs something from you: an answer, a decision, a plan to review.",dw,false));
   if(dj.length)b.append(virtCol("worked","✨ Just worked on","Changed by Claude in the last 24 hours.",dj,true));
   S.projects.forEach(p=>{
-    const el=document.createElement("section");el.className="col";el.dataset.id=p.id;
-    const open=p.tickets.filter(t=>!t.done&&!(hideHold()&&t.pri===0)).sort((a,b)=>(b.pri-a.pri)||(a.due||"9999").localeCompare(b.due||"9999")),dn=p.tickets.filter(t=>t.done);
+    const el=document.createElement("section");el.className="col";el.dataset.id=p.id;el.dataset.key=p.id;el.dataset.nm=p.name;
+    const open=p.tickets.filter(t=>!t.done&&!(hideHold()&&t.pri===0)).sort((a,b)=>(b.pri-a.pri)||(a.due||"9999").localeCompare(b.due||"9999")),dn=p.tickets.filter(t=>t.done);el.dataset.n=open.length;
     el.innerHTML=`<div class="colh"><div class="t"><span>${esc(p.name)} <small style="color:var(--mut)">${open.length}</small></span><span class="acts"><button class="run" data-run="${esc(p.id)}" title="Send 'work on selected' for this project to its Claude (tmux)">▶</button><button data-edit="${esc(p.id)}">⋯</button></span></div>${p.desc?`<div class="d">${esc(p.desc)}</div>`:""}</div><div class="cards"></div><div class="addrow"><button data-add="${esc(p.id)}">+ Ticket</button><button data-add="${esc(p.id)}" data-simple="1" title="A note with only a description">+ Simple</button></div>`;
     el.querySelector(".colh").onclick=e=>{if(!selMode||e.target.closest("[data-edit],[data-run]"))return;  // select mode: the header (de)selects all open tickets (not the ones on hold)
       const w=open.filter(t=>t.pri>0),all=w.length&&w.every(t=>t.sel);w.forEach(t=>t.sel=!all);save();render()};
@@ -295,7 +326,7 @@ function render(){
     b.append(el);
   });
   const nc=document.createElement("button");nc.className="newcol";nc.textContent="+ Project";nc.onclick=()=>ask("Project name","",n=>{if(!n.trim())return;S.projects.push({id:uid(),name:n.trim(),desc:"",tickets:[]});save();render()});
-  b.append(nc);b.scrollLeft=sx;
+  b.append(nc);b.scrollLeft=sx;sideRender();
 }
 function noteEl(t,x){
   const n=document.createElement("div");const late=!t.done&&t.due&&t.due<today();
@@ -577,6 +608,9 @@ function artEdit(t,i,back){
 /* ---- Header / project columns ---- */
 $("#selbtn").onclick=()=>{selMode=!selMode;render()};
 $("#selclr").onclick=()=>{S.projects.forEach(p=>p.tickets.forEach(t=>t.sel=false));save();render()};
+$("#sidebtn").onclick=()=>{try{localStorage.setItem("sn.side",sideOn()?"0":"1")}catch(e){}sideRender()};
+$("#board").addEventListener("wheel",()=>{sideKey=""},{passive:true});$("#board").addEventListener("pointerdown",()=>{sideKey=""});
+let sideRaf=0;$("#board").addEventListener("scroll",()=>{if(!sideRaf)sideRaf=requestAnimationFrame(()=>{sideRaf=0;sideAct()})});
 $("#donebtn").onclick=()=>{try{localStorage.setItem("sn.hidedone",hideDone()?"0":"1")}catch(e){}render()};
 $("#holdbtn").onclick=()=>{try{localStorage.setItem("sn.hidehold",hideHold()?"0":"1")}catch(e){}render()};
 $("#agentbtn").onclick=()=>{S.agent=!S.agent;save();render();toast("Agent write "+(S.agent?"enabled":"disabled"))};

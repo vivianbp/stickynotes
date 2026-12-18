@@ -22,6 +22,7 @@ Most task boards are built for teams, and most agent tools keep their to-do list
 - **Priorities.** Hold (0), low (1), normal (2, the default) or high (3). A ticket on hold is dimmed, skipped by "select all" and never handed to the agent.
 - **Simple notes.** A one-line (or one-paragraph) note with no extra fields, for quick things. Expand it to a full ticket later.
 - **Hide done / Hide hold.** Header buttons that tidy the columns (remembered per browser).
+- **Project list.** The header's "☰ Projects" button toggles a thin sidebar listing every column with its open-ticket count; click one to scroll the board to it (remembered per browser).
 - **Waiting on you / Just worked on.** Two extra columns at the left that appear only when they have something. **Waiting on you** gathers open tickets that need you: a plan-first plan that is ready for review, or a ticket where the agent set `waiting` (one line saying what it needs, e.g. an account or a decision; cleared with "Got it" in the ticket, or automatically when the ticket is done). **Just worked on** shows the tickets an agent changed in the last 24 hours (newest first, up to 12; **Clear** empties it). They are views only: every ticket also stays in its own project column.
 - **Reorder projects** with the project's ⋯ dialog (Move left / Move right).
 
