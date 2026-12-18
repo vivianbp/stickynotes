@@ -15,6 +15,12 @@ spec.loader.exec_module(srv)
 SECRET = "DECOY-SECRET-VALUE"
 
 
+def mkai(url, files):
+    """The proxy's `ai` dict with one server (its list file lives in a temp dir)."""
+    d = tempfile.mkdtemp()
+    return {"conf": srv.AIServers(os.path.join(d, "ai.json"), url), "files": files}
+
+
 class Stub:
     """A fake OpenAI-compatible server: pops one scripted reply per call and records every request body."""
     def __init__(self, script):
@@ -74,7 +80,7 @@ class Loop(unittest.TestCase):
     def run_loop(self, script, **extra):
         stub = Stub(script)
         self.addCleanup(stub.httpd.shutdown)
-        ai = {"upstream": stub.url, "files": self.files_url}
+        ai = mkai(stub.url, self.files_url)
         req = {"model": "m", "messages": [{"role": "user", "content": "what is the app version?"}], **extra}
         return srv.run_file_tools(ai, req), stub
 
@@ -130,7 +136,7 @@ class Loop(unittest.TestCase):
     def test_files_service_down_is_reported_not_raised(self):
         stub = Stub([reply("", [call("list_dir", path="")]), reply("DONE"), reply("answer")])
         self.addCleanup(stub.httpd.shutdown)
-        out = srv.run_file_tools({"upstream": stub.url, "files": "http://127.0.0.1:1"}, {"model": "m", "messages": [{"role": "user", "content": "x"}]})
+        out = srv.run_file_tools(mkai(stub.url, "http://127.0.0.1:1"), {"model": "m", "messages": [{"role": "user", "content": "x"}]})
         self.assertTrue(out["files_read"][0].startswith("denied/failed"))
 
 

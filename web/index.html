@@ -65,6 +65,7 @@ dialog{background:var(--col);color:var(--ink);border:1px solid var(--line);borde
 dialog::backdrop{background:#000a}
 dialog label{display:block;margin:10px 0 3px;color:var(--mut);font-size:12px}
 .row{display:flex;gap:6px;align-items:center;margin:4px 0}
+.srv{border:1px solid var(--line);border-radius:10px;padding:4px 8px;margin:6px 0}.srv input[type=radio]{width:auto}.srv .ss{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.srv .ss.ok{color:#7bd88f}.srv .ss.bad{color:#ff9b9b}
 .row input[type=checkbox]{width:auto}
 .row.done input[type=text]{text-decoration:line-through;opacity:.6}
 .spread{display:flex;justify-content:space-between;gap:8px;margin-top:14px;flex-wrap:wrap}
@@ -666,7 +667,7 @@ async function llm(prompt,schema){
     const r=await fetch("ai/v1/chat/completions",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({model,stream:false,temperature:.3,...(think?{}:{reasoning_effort:"none"}),...(filesOn()?{stickyfiles:true}:{}),response_format:schema?{type:"json_schema",json_schema:{name:"reply",schema}}:{type:"json_object"},messages:[{role:"user",content:prompt+(think?"":"\n/no_think")}]})});
     if(!r.ok)throw new Error("AI server answered "+r.status);
     const j=await r.json(),m=j.choices[0].message;
-    LAST={model,think,s:(Date.now()-t0)/1000,tok:(j.usage||{}).completion_tokens||0,thought:!!(m.reasoning||m.reasoning_content),files:Array.isArray(j.files_read)?j.files_read:[]};
+    LAST={model,think,s:(Date.now()-t0)/1000,tok:(j.usage||{}).completion_tokens||0,thought:!!(m.reasoning||m.reasoning_content),files:Array.isArray(j.files_read)?j.files_read:[],server:AI.servers>1&&j.server?String(j.server):""};
     return String(m.content).replace(/<think>[\s\S]*?<\/think>/g,"").trim();
   }
   const key=lsGet("sn.key");if(!key)throw new Error("NOKEY");
@@ -714,7 +715,7 @@ Be specific and keep the plan as small as the task allows.`;
     const ch=[];for(const k of["title","category","due","desc"])if(t[k]!==b0[k])ch.push(k);
     {const a=t.criteria.map(c=>c.text),added=a.filter(x=>!b0.steps.includes(x)).length,gone=b0.steps.filter(x=>!a.includes(x)).length;if(added)ch.push("+"+added+" step"+(added>1?"s":""));if(gone)ch.push("−"+gone+" step"+(gone>1?"s":""))}
     if(((t.artifacts.find(a=>a.name==="plan.md")||{}).text||"")!==b0.plan)ch.push("plan.md");
-    t.chat.push({role:"assistant",text:String(o.reply||"Updated the ticket.")+(ch.length?"\n\n✎ Changed: "+ch.join(", "):"")+(LAST&&LAST.files.length?"\n📂 Files: "+LAST.files.join("; "):"")+(LAST?"\n"+LAST.model+" · "+LAST.s.toFixed(1)+" s · "+LAST.tok+" tokens"+(LAST.think?" · thinking on":""):"")});
+    t.chat.push({role:"assistant",text:String(o.reply||"Updated the ticket.")+(ch.length?"\n\n✎ Changed: "+ch.join(", "):"")+(LAST&&LAST.files.length?"\n📂 Files: "+LAST.files.join("; "):"")+(LAST?"\n"+LAST.model+(LAST.server?" @ "+LAST.server:"")+" · "+LAST.s.toFixed(1)+" s · "+LAST.tok+" tokens"+(LAST.think?" · thinking on":""):"")});
   }catch(e){
     {const g=find(t.id);if(!g){busy.delete(t.id);render();return}t=g.t}
     if(e.message==="NOMODEL"){t.chat.push({role:"error",text:"The local AI server has no model yet. Pull one in Ollama (for example qwen3:8b) or set a model name in ⚙ settings, then send again."});busy.delete(t.id);save();render();refreshDlg(t.id);return}
@@ -723,14 +724,40 @@ Be specific and keep the plan as small as the task allows.`;
   }
   busy.delete(t.id);save();render();refreshDlg(t.id);
 }
+function srvRow(s,active){const id=s.id||uid();return `<div class="srv" data-id="${esc(id)}"><div class="row"><input type="radio" name="sact" ${id===active?"checked":""} title="Try this server first"><input class="sn" value="${esc(s.name||"")}" placeholder="Name" style="flex:1"><input type="checkbox" class="se" ${s.enabled===false?"":"checked"} title="Use this server"><button type="button" class="su" title="Move up">▲</button><button type="button" class="sd" title="Move down">▼</button><button type="button" class="sx" title="Remove">✕</button></div><div class="row"><input class="sl" value="${esc(s.url||"")}" placeholder="http://host:11434" style="flex:2"><input class="sm" value="${esc(s.model||"")}" placeholder="model (optional)" style="flex:1"></div><div class="row"><button type="button" class="st">Test</button><small class="ss"></small></div></div>`}
+async function srvTest(row){const ss=row.querySelector(".ss"),url=row.querySelector(".sl").value.trim();if(!url){ss.textContent="";ss.className="ss";return}
+  ss.className="ss";ss.textContent="testing…";
+  try{const j=await(await fetch("ai/servers/test",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({url})})).json();
+    if(j.ok){const n=j.models.length;ss.className="ss ok";ss.textContent=`✓ ${j.ms} ms · ${n?n+" model"+(n>1?"s":"")+": "+j.models.slice(0,4).join(", ")+(n>4?"…":""):"reachable, no models pulled yet"}`}
+    else{ss.className="ss bad";ss.textContent="✗ "+(j.error||"unreachable")}}catch(e){ss.className="ss bad";ss.textContent="✗ "+e.message}}
+function srvCollect(box){const rows=[...box.querySelectorAll(".srv")].filter(r=>r.querySelector(".sl").value.trim());
+  return{servers:rows.map(r=>({id:r.dataset.id,name:r.querySelector(".sn").value.trim(),url:r.querySelector(".sl").value.trim(),model:r.querySelector(".sm").value.trim(),enabled:r.querySelector(".se").checked})),
+    active:(rows.find(r=>r.querySelector("[name=sact]").checked)||{dataset:{}}).dataset.id||""}}
+async function srvLoad(d){const box=d.querySelector("#srvs");if(!box)return;
+  let v;try{v=await(await fetch("ai/servers")).json()}catch(e){box.innerHTML='<small style="color:#ff9b9b">Could not load the server list.</small>';return}
+  if(!d.open||!d.contains(box))return;
+  box.innerHTML=v.servers.map(s=>srvRow(s,v.active)).join("")||'<small style="color:var(--mut)">No servers yet: add one.</small>';box.dataset.loaded="1";
+  const add=d.querySelector("#srvadd");add.disabled=false;add.onclick=()=>{if(box.querySelectorAll(".srv").length>=(v.max||8)){toast("At most "+(v.max||8)+" servers");return}
+    if(!box.querySelector(".srv"))box.innerHTML="";box.insertAdjacentHTML("beforeend",srvRow({enabled:true},box.querySelector("[name=sact]:checked")?"":"-"));
+    const r=box.lastElementChild;if(!box.querySelector("[name=sact]:checked"))r.querySelector("[name=sact]").checked=true;r.querySelector(".sl").focus()};
+  box.onclick=e=>{const r=e.target.closest(".srv");if(!r)return;
+    if(e.target.matches(".sx")){const was=r.querySelector("[name=sact]").checked;r.remove();if(was){const f=box.querySelector(".srv [name=sact]");if(f)f.checked=true}}
+    else if(e.target.matches(".su")&&r.previousElementSibling)box.insertBefore(r,r.previousElementSibling);
+    else if(e.target.matches(".sd")&&r.nextElementSibling)box.insertBefore(r.nextElementSibling,r);
+    else if(e.target.matches(".st"))srvTest(r)};
+  box.addEventListener("change",e=>{if(e.target.matches(".sl"))srvTest(e.target.closest(".srv"))});
+  snap=fields();  // the rows arrived after the dialog was drawn: they are not an edit
+  box.querySelectorAll(".srv").forEach(srvTest)}
 function settings(){const d=$("#dlg");d.innerHTML=`<b>Settings</b>
   <div class="row" style="margin-top:12px"><input type="checkbox" id="sc" ${S.chat?"checked":""}><label style="margin:0;font-size:14px;color:var(--ink)" for="sc">Planning chat (experimental)</label></div>
   <small style="color:var(--mut)">Lets an LLM draft and refine tickets in a per-ticket chat. Off by default: it needs an LLM (the local AI server below when this server has one, Claude inside claude.ai, or the API key). When off, "Add" just creates a ticket, and a "Log" tab still shows notes Claude leaves through the MCP server.</small>
+  ${AI?`<label>Local AI servers (Ollama). The selected one is tried first; if it can't be reached the next enabled one answers. Shared by every device that uses this server.</label><div id="srvs"><small style="color:var(--mut)">Loading…</small></div><div class="row"><button type="button" id="srvadd">+ Add server</button><small style="color:var(--mut)">Model is optional: used when the model asked for isn't on that server.</small></div>`:""}
   ${AI&&AI.enabled?`<label>Local AI (Ollama through this server) — used first. Model name:</label><input id="am" value="${esc(lsGet("sn.model")||"")}" placeholder="${esc(AI.model||"no model installed yet")}"><div class="row" style="margin-top:8px"><input type="checkbox" id="at" ${thinkOn()?"checked":""}><label style="margin:0;font-size:14px;color:var(--ink)" for="at">Let the model think (slower, sometimes better plans)</label></div>${AI.files?`<div class="row" style="margin-top:8px"><input type="checkbox" id="af" ${lsGet("sn.files")==="1"?"checked":""}><label style="margin:0;font-size:14px;color:var(--ink)" for="af">Let the model read files on the server (read-only; the log lists what it read)</label></div>`:""}${AI.ui?`<small><a href="${esc(AI.ui)}" target="_blank" rel="noopener" style="color:var(--mut)">Open the AI server's own web UI</a></small>`:""}`:""}
   <label>Anthropic API key — only used by the planning chat outside Claude. Stored on this device only and sent only to api.anthropic.com.</label><input id="ak" type="password" value="${esc(lsGet("sn.key")||"")}" placeholder="sk-ant-…">
   <div class="spread"><small id="ver" style="color:var(--mut)"></small><span><button onclick="dismiss()">Cancel</button> <button class="pri" id="aks" data-enter>Save</button></span></div>`;
   if(remote)fetch("/api/version").then(r=>r.json()).then(v=>{const e=d.querySelector("#ver");if(e)e.textContent="Sticky Notes v"+v.version+(v.rev?" · "+v.rev:"")}).catch(()=>{});
-  d.querySelector("#aks").onclick=()=>{try{localStorage.setItem("sn.key",d.querySelector("#ak").value.trim());const m=d.querySelector("#am");if(m)localStorage.setItem("sn.model",m.value.trim());const at=d.querySelector("#at");if(at)localStorage.setItem("sn.think",at.checked?"1":"0");const af=d.querySelector("#af");if(af)localStorage.setItem("sn.files",af.checked?"1":"0")}catch(e){}S.chat=d.querySelector("#sc").checked;save();d.close();render();toast("Saved")};if(!d.open)d.showModal()}
+  d.querySelector("#aks").onclick=async()=>{const sv=d.querySelector("#srvs");if(sv&&sv.dataset.loaded){try{const r=await fetch("ai/servers",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(srvCollect(sv))}),o=await r.json();if(!r.ok){toast("Servers not saved: "+(o.error||r.status));return}AI=await fetch("ai/config").then(r=>r.json())}catch(e){toast("Servers not saved: "+e.message);return}}
+  try{localStorage.setItem("sn.key",d.querySelector("#ak").value.trim());const m=d.querySelector("#am");if(m)localStorage.setItem("sn.model",m.value.trim());const at=d.querySelector("#at");if(at)localStorage.setItem("sn.think",at.checked?"1":"0");const af=d.querySelector("#af");if(af)localStorage.setItem("sn.files",af.checked?"1":"0")}catch(e){}S.chat=d.querySelector("#sc").checked;save();d.close();render();toast("Saved")};if(!d.open)d.showModal();if(AI)srvLoad(d)}
 $("#gear").onclick=settings;
 $("#idea").onsubmit=e=>{e.preventDefault();const i=$("#ideain"),v=i.value.trim();if(!v)return;i.value="";
   const p=S.projects.find(x=>x.id===$("#ideaproj").value)||catchall();

@@ -110,7 +110,7 @@ Settings for the Docker setup live in `.env` (git-ignored; copy `.env.example`).
 | `STICKY_UID` / `STICKY_GID` | User the container runs as and which owns the board folder; match `id -u` and `id -g`. |
 | `STICKY_DATA` | Path of the board file (bare run; the container always uses its bind-mounted `/data`). |
 | `STICKY_PORT`, `STICKY_HOST` | Port and bind address of a bare run (compose sets the host to 0.0.0.0 inside the container). |
-| `STICKY_AI_UPSTREAM` | Optional. An Ollama or OpenAI-compatible server to proxy under `/ai/`. For an Ollama on the same machine use `http://host.docker.internal:11434` (not `localhost`, which would be the container itself) and start Ollama with `OLLAMA_HOST=0.0.0.0`. Off when empty. |
+| `STICKY_AI_UPSTREAM` | Optional. Seeds the first Ollama server for `/ai/` when no server list has been saved yet (after that the list is managed in the page's Settings; see below). For an Ollama on the same machine use `http://host.docker.internal:11434` (not `localhost`, which would be the container itself) and start Ollama with `OLLAMA_HOST=0.0.0.0`. |
 | `STICKY_AI_MODEL` | Default model name for the planning chat (else the upstream's first model). |
 | `STICKY_AI_THINK` | `1` lets the model "think" by default (a per-browser setting overrides it). |
 | `STICKY_AI_UI` | A link to the AI server's own web UI, shown in the settings. |
@@ -118,7 +118,9 @@ Settings for the Docker setup live in `.env` (git-ignored; copy `.env.example`).
 | `COMPOSE_PROFILES` | Set to `files` to start the `stickyfiles` container with the rest. |
 | `STICKY_FILES_NAME_1..3`, `STICKY_FILES_DIR_1..3` | Up to three folders `stickyfiles` may read, and the root name the model sees for each. |
 
-To use a local model: set `STICKY_AI_UPSTREAM`, run `docker compose up -d` to recreate the container, `ollama pull <model>`, and tick "Planning chat" in the settings. The proxy forwards only chat completions, the model list and version calls (no pull or delete) and sits behind the same client guard as the board.
+To use a local model: open the settings (gear), add your Ollama server under "Local AI servers" (or set `STICKY_AI_UPSTREAM` once), `ollama pull <model>`, and tick "Planning chat". The proxy forwards only chat completions, the model list and version calls (no pull or delete) and sits behind the same client guard as the board.
+
+**Several Ollama servers, with fallback.** The settings list any number of servers (up to 8): pick which one is tried first (the radio button), reorder the others, switch one off, and press Test to see whether it answers and which models it has. If the first one can't be reached (connection refused, timeout, 502-504, or a 404 because the model isn't there), the next enabled one in the list answers; a server that just failed is tried last for 30 seconds. Any other answer, including a 4xx or a 500 from the model itself, is passed back as it is. The model the page asks for is used wherever that server has it; otherwise the server's own "model" field, otherwise its first model, so a fallback with different models still works. When more than one server is configured, a planning reply's log line shows which one answered. The list is stored in `ai.json` next to the board and is shared by every device that uses this server, including the Android app (which only needs the `/ai` address). Like everything here it has no login: anyone who can reach the page can change the list, and the server will then send requests to the addresses they enter (only `http(s)` addresses without credentials are accepted), so keep it on a trusted network.
 
 ### Letting the model read files (optional)
 

@@ -6,13 +6,13 @@ One process, three jobs:
   GET/PUT /api/board  the board as JSON, shared by the page and the MCP tools (optimistic `rev` check)
   POST /api/execute  queue "work on this project" for `claude-route watch` on the host (GET lists requests; POST /api/execute/ack)
   POST /mcp         MCP server (Streamable HTTP, JSON responses) so Claude can read and edit the board
-  /ai/...           optional proxy to a local Ollama / OpenAI-compatible server (--ai-upstream), so the page and the apps
+  /ai/...           optional proxy to a local Ollama / OpenAI-compatible server (servers and fallback: see AIServers), so the page and the apps
                     need no CORS setup and the AI box stays behind this server's client/Host checks
 
 The board lives in one JSON file (default ~/.local/share/stickynotes/board.json, or --data / $STICKY_DATA).
 Binds to 127.0.0.1 only and rejects foreign Host/Origin headers (DNS-rebinding guard).
 """
-import argparse, copy, ipaddress, json, os, re, secrets, shutil, sys, threading, time, datetime, urllib.request, urllib.error
+import argparse, copy, http.client, io, ipaddress, json, os, re, secrets, shutil, sys, threading, time, datetime, urllib.request, urllib.error
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
@@ -661,16 +661,169 @@ def rpc(store, msg):
 AI_ROUTES = {("POST", "/v1/chat/completions"), ("GET", "/v1/models"), ("GET", "/api/tags"), ("GET", "/api/version")}
 
 
+class AIServers:
+    """The Ollama servers the /ai proxy may use: [{id, name, url, model, enabled}] plus which one is tried first (`active`).
+    Kept in ai.json next to the board (so the page, the Android app and the file-tool loop all share it). The others are fallbacks, tried
+    in list order when the first one cannot be reached. Without ai.json, STICKY_AI_UPSTREAM seeds a single "Default" server."""
+    MAX = 8
+    DOWN_FOR = 30  # seconds a server that refused or timed out is tried last
+
+    def __init__(self, path, seed_url=""):
+        self.path, self.lock = Path(path), threading.Lock()
+        self.health, self._models = {}, {}
+        self.servers, self.active = [], ""
+        try:
+            j = json.loads(self.path.read_text())
+            self.servers, self.active = self.clean(j.get("servers") or [], j.get("active") or "")
+        except FileNotFoundError:
+            if seed_url:
+                self.servers, self.active = self.clean([{"id": "default", "name": "Default", "url": seed_url, "enabled": True}], "default")
+        except (ValueError, AttributeError, OSError) as e:
+            print("ai.json ignored: %s" % e, file=sys.stderr)
+
+    @staticmethod
+    def check_url(u):
+        u = str(u or "").strip().rstrip("/")
+        pu = urlparse(u)
+        if pu.scheme not in ("http", "https") or not pu.hostname or pu.username or pu.password or len(u) > 200 or pu.query or pu.fragment:
+            raise ValueError("%r is not a plain http(s) server address like http://host:11434" % u[:60])
+        if pu.hostname.startswith("169.254."):
+            raise ValueError("link-local addresses are not allowed")
+        return u
+
+    def clean(self, servers, active):
+        if not isinstance(servers, list) or len(servers) > self.MAX:
+            raise ValueError("at most %d servers" % self.MAX)
+        out, ids, urls = [], set(), set()
+        for x in servers:
+            if not isinstance(x, dict):
+                raise ValueError("bad server entry")
+            url = self.check_url(x.get("url"))
+            if url in urls:
+                raise ValueError("%s is listed twice" % url)
+            urls.add(url)
+            sid = str(x.get("id") or "")
+            if not re.fullmatch(r"[a-z0-9]{1,16}", sid) or sid in ids:
+                sid = secrets.token_hex(4)
+            ids.add(sid)
+            name = str(x.get("name") or "").strip()[:40] or urlparse(url).hostname
+            out.append({"id": sid, "name": name, "url": url, "model": str(x.get("model") or "").strip()[:100], "enabled": x.get("enabled") is not False})
+        active = active if any(o["id"] == active and o["enabled"] for o in out) else next((o["id"] for o in out if o["enabled"]), "")
+        return out, active
+
+    def set(self, servers, active):
+        servers, active = self.clean(servers, active)
+        with self.lock:
+            tmp = self.path.with_name(self.path.name + ".tmp")
+            tmp.write_text(json.dumps({"servers": servers, "active": active}, indent=1))
+            os.replace(tmp, self.path)
+            self.servers, self.active = servers, active
+            self._models.clear()
+
+    def order(self):
+        with self.lock:
+            on = [s for s in self.servers if s["enabled"]]
+            return sorted(on, key=lambda s: s["id"] != self.active)  # stable: the active one first, the rest in list order
+
+    def mark(self, sid, ok, err="", down=False, ms=0):
+        self.health[sid] = {"ok": ok, "err": err, "ms": ms, "at": time.time(), "down_until": time.time() + self.DOWN_FOR if down else 0}
+
+    def view(self):
+        with self.lock:
+            return {"servers": [dict(s, **{k: v for k, v in self.health.get(s["id"], {}).items() if k in ("ok", "err", "ms", "at")}) for s in self.servers],
+                    "active": self.active, "max": self.MAX}
+
+    def models_of(self, srv):
+        """(names, error): the models a server has, cached 30 s. error is set when it could not be reached."""
+        c = self._models.get(srv["id"])
+        if c and time.time() - c[0] < 30:
+            return c[1], c[2]
+        try:
+            st, b, _ = ai_request(srv["url"], "GET", "/api/tags", read_to=8)
+            names = [m["name"] for m in (json.loads(b).get("models") or [])] if st == 200 else []
+            err = ""  # any HTTP answer means the server is there (an OpenAI-compatible one may have no /api/tags)
+        except Exception as e:
+            names, err = [], str(e) or e.__class__.__name__
+        self._models[srv["id"]] = (time.time(), names, err)
+        return names, err
+
+
+def ai_request(base, method, sub, data=None, ctype="application/json", connect_to=5, read_to=300):
+    """One request to an Ollama server: (status, body, content-type). Raises OSError when it cannot be reached or times out.
+    Unlike urllib, the connect timeout is short while a slow answer may take minutes, so a dead server is skipped in seconds."""
+    u = urlparse(base)
+    conn = (http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection)(u.hostname, u.port, timeout=connect_to)
+    try:
+        conn.connect()
+        conn.sock.settimeout(read_to)
+        conn.request(method, u.path.rstrip("/") + sub, body=data, headers={"Content-Type": ctype} if data is not None else {})
+        r = conn.getresponse()
+        return r.status, r.read(), r.getheader("Content-Type") or "application/json"
+    finally:
+        conn.close()
+
+
+def same_model(a, b):
+    f = lambda n: n if ":" in n else n + ":latest"
+    return f(a) == f(b)
+
+
+def ai_pick_model(srv, want, names):
+    """The model to ask this server for: the wanted one when it has it, else the server's own choice, else its first model."""
+    if want and (not names or any(same_model(want, n) for n in names)):
+        return want
+    return srv.get("model") or (names[0] if names else want)
+
+
+def ai_call(ai, method, sub, data=None, ctype="application/json", read_to=300):
+    """Send a request to the first server that answers. Order: the chosen server, then the others in list order; a server that just
+    failed is tried last. Falls over on connection errors, timeouts, 502-504 and (for a chat) 404 = model not there; any other answer,
+    including 4xx and 500, is the answer. Returns (status, body, content-type, server name); a chat's "model" is swapped for one the
+    server has. When nothing answers: (502, {"error": ...}, ..., "")."""
+    conf = ai["conf"]
+    order = conf.order()
+    if not order:
+        return 503, json.dumps({"error": "no AI server configured (add one in Settings)"}).encode(), "application/json", ""
+    now = time.time()
+    first = [s for s in order if conf.health.get(s["id"], {}).get("down_until", 0) <= now]
+    errs = []
+    for s in first + [s for s in order if s not in first]:
+        body, chat = data, sub == "/v1/chat/completions" and data
+        try:
+            if chat:
+                req = json.loads(data)
+                names, err = conf.models_of(s)
+                if err and not names:
+                    raise OSError(err)
+                req["model"] = ai_pick_model(s, str(req.get("model") or ""), names)
+                body = json.dumps(req).encode()
+            t0 = time.time()
+            st, b, ct = ai_request(s["url"], method, sub, body, ctype, read_to=read_to)
+        except Exception as e:
+            conf.mark(s["id"], False, str(e) or e.__class__.__name__, down=True)
+            errs.append("%s: %s" % (s["name"], str(e) or e.__class__.__name__))
+            continue
+        if st in (502, 503, 504) or (st == 404 and chat):
+            conf.mark(s["id"], False, "HTTP %d" % st, down=st != 404)
+            errs.append("%s: HTTP %d" % (s["name"], st))
+            continue
+        conf.mark(s["id"], True, ms=int((time.time() - t0) * 1000))
+        return st, b, ct, s["name"]
+    return 502, json.dumps({"error": "AI server unreachable: " + "; ".join(errs)}).encode(), "application/json", ""
+
+
 def ai_default_model(ai):
-    """The configured model, else the first one the upstream has (empty string when it has none)."""
+    """The model the page should ask for: the first server's own choice, else the configured one, else the first model a server has."""
+    order = ai["conf"].order()
+    if order and order[0].get("model"):
+        return order[0]["model"]
     if ai.get("model"):
         return ai["model"]
-    try:
-        with urllib.request.urlopen(ai["upstream"] + "/api/tags", timeout=5) as r:
-            models = json.load(r).get("models") or []
-        return models[0]["name"] if models else ""
-    except Exception:
-        return ""
+    for s in order:
+        names, _ = ai["conf"].models_of(s)
+        if names:
+            return names[0]
+    return ""
 
 
 # ---- optional file access for the planning chat (the `stickyfiles` service; see files/). Off unless STICKY_FILES_URL is set.
@@ -753,10 +906,12 @@ def files_tool(ai, name, args, room):
 
 
 def ai_chat(ai, body):
-    req = urllib.request.Request(ai["upstream"] + "/v1/chat/completions", data=json.dumps(body).encode(), method="POST",
-                                 headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=300) as r:
-        return json.load(r)
+    st, b, ct, name = ai_call(ai, "POST", "/v1/chat/completions", json.dumps(body).encode())
+    if st != 200:
+        raise urllib.error.HTTPError("", st, "", {"Content-Type": ct}, io.BytesIO(b))
+    r = json.loads(b)
+    r["server"] = name
+    return r
 
 
 def run_file_tools(ai, req):
@@ -904,12 +1059,42 @@ def make_handler(store, allowed_hosts, allowed_nets=(), ai=None):
             return self.rfile.read(n) if n else b""
 
         def ai_proxy(self, path):
-            """/ai/config answers locally; the allowed AI routes are forwarded to the upstream and the answer passed back."""
+            """/ai/config, /ai/servers and /ai/servers/test answer locally; the allowed AI routes go to the first server that answers."""
             if not ai:
                 return self.send(404, {"error": "no AI server configured"})
             sub = path[3:]
+            conf = ai["conf"]
             if sub == "/config" and self.command == "GET":
-                return self.send(200, {"enabled": True, "model": ai_default_model(ai), "ui": ai.get("ui", ""), "think": bool(ai.get("think")), "files": bool(ai.get("files"))})
+                n = len(conf.order())
+                return self.send(200, {"enabled": n > 0, "servers": n, "model": ai_default_model(ai), "ui": ai.get("ui", ""), "think": bool(ai.get("think")), "files": bool(ai.get("files"))})
+            if sub == "/servers" and self.command == "GET":
+                return self.send(200, conf.view())
+            if sub == "/servers" and self.command == "POST":
+                try:
+                    j = json.loads(self.body())
+                    conf.set(j.get("servers"), str(j.get("active") or ""))
+                except (ValueError, AttributeError) as e:
+                    return self.send(400, {"error": str(e)})
+                except OSError as e:
+                    return self.send(500, {"error": "could not save the server list: " + str(e)})
+                return self.send(200, conf.view())
+            if sub == "/servers/test" and self.command == "POST":
+                try:
+                    j = json.loads(self.body())
+                    srv = next((s for s in conf.servers if s["id"] == j.get("id")), None) if j.get("id") else None
+                    url = srv["url"] if srv else AIServers.check_url(j.get("url"))
+                except (ValueError, AttributeError) as e:
+                    return self.send(400, {"error": str(e)})
+                t0 = time.time()
+                try:
+                    st, b, _ = ai_request(url, "GET", "/api/tags", read_to=8)
+                    models = [m["name"] for m in (json.loads(b).get("models") or [])] if st == 200 else []
+                    out = {"ok": st == 200, "ms": int((time.time() - t0) * 1000), "models": models, "error": "" if st == 200 else "HTTP %d (is that an Ollama server?)" % st}
+                except Exception as e:
+                    out = {"ok": False, "ms": 0, "models": [], "error": str(e) or e.__class__.__name__}
+                if srv:
+                    conf.mark(srv["id"], out["ok"], out["error"], down=not out["ok"], ms=out["ms"])
+                return self.send(200, out)
             if (self.command, sub) not in AI_ROUTES:
                 return self.send(404, {"error": "not found"})
             data = self.body() if self.command == "POST" else None
@@ -930,15 +1115,15 @@ def make_handler(store, allowed_hosts, allowed_nets=(), ai=None):
                         return self.send(e.code, e.read(), e.headers.get("Content-Type") or "application/json")
                     except Exception as e:
                         return self.send(502, {"error": "AI server unreachable: " + str(e)})
-            req = urllib.request.Request(ai["upstream"] + sub, data=data, method=self.command,
-                                         headers={"Content-Type": self.headers.get("Content-Type") or "application/json"})
-            try:
-                with urllib.request.urlopen(req, timeout=300) as r:
-                    return self.send(r.status, r.read(), r.headers.get("Content-Type") or "application/json")
-            except urllib.error.HTTPError as e:
-                return self.send(e.code, e.read(), e.headers.get("Content-Type") or "application/json")
-            except Exception as e:
-                return self.send(502, {"error": "AI server unreachable: " + str(e)})
+            st, b, ct, name = ai_call(ai, self.command, sub, data, self.headers.get("Content-Type") or "application/json")
+            if name and st == 200 and sub == "/v1/chat/completions":
+                try:  # tell the page which server answered
+                    j = json.loads(b)
+                    j["server"] = name
+                    b = json.dumps(j).encode()
+                except ValueError:
+                    pass
+            return self.send(st, b, ct)
 
         def execute(self):
             """POST /api/execute {project}: queue 'work on the selected tickets of this project' for the host's claude-route watch."""
@@ -1049,7 +1234,7 @@ def main():
                     help="client address allowed to connect (repeatable). Loopback is always allowed; everything else is refused.")
     ap.add_argument("--allow-host", action="append", default=env_list("STICKY_ALLOW_HOST"), help="extra Host header name to accept (e.g. via an SSH tunnel alias)")
     ap.add_argument("--ai-upstream", default=os.environ.get("STICKY_AI_UPSTREAM", ""), metavar="URL",
-                    help="Ollama / OpenAI-compatible server to proxy under /ai/ (e.g. http://localhost:11434); empty = off")
+                    help="Ollama server for /ai/ when no ai.json exists yet (e.g. http://localhost:11434); servers are normally managed in the page's Settings")
     ap.add_argument("--ai-ui", default=os.environ.get("STICKY_AI_UI", ""), metavar="URL", help="link shown in Settings to the AI server's own web UI (e.g. Open WebUI)")
     ap.add_argument("--ai-think", action="store_true", default=os.environ.get("STICKY_AI_THINK", "") in ("1", "true", "yes"), help="default for the page: let the model think (a per-browser Settings choice overrides it)")
     ap.add_argument("--files-url", default=os.environ.get("STICKY_FILES_URL", ""), metavar="URL",
@@ -1061,7 +1246,7 @@ def main():
     nets = [ipaddress.ip_network(x, strict=False) for x in a.allow_from]
     if a.host not in ("127.0.0.1", "::1", "localhost") and not nets:
         ap.error("--host is not loopback: pass --allow-from IP (e.g. --allow-from 192.0.2.10) to say who may connect")
-    srv = ThreadingHTTPServer((a.host, a.port), make_handler(store, allowed, nets, {"upstream": a.ai_upstream.rstrip("/"), "model": a.ai_model, "ui": a.ai_ui, "think": a.ai_think, "files": a.files_url.rstrip("/")} if a.ai_upstream else None))
+    srv = ThreadingHTTPServer((a.host, a.port), make_handler(store, allowed, nets, {"conf": AIServers(Path(a.data).with_name("ai.json"), a.ai_upstream.rstrip("/")), "model": a.ai_model, "ui": a.ai_ui, "think": a.ai_think, "files": a.files_url.rstrip("/")}))
     print(f"Sticky Notes: http://127.0.0.1:{a.port}/   MCP: http://127.0.0.1:{a.port}/mcp   data: {a.data}", file=sys.stderr, flush=True)
     try:
         srv.serve_forever()
