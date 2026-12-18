@@ -159,6 +159,8 @@ Run it every 5 minutes with a systemd user timer:
 
 Or with cron: `*/5 * * * * /path/to/stickynotes/scripts/update.sh >> ~/stickynotes-update.log 2>&1`.
 
+On a machine that uses Podman instead of Docker, run the script with `--podman` (it then calls `podman compose` and `podman image prune`). In the systemd unit, add it to `ExecStart` (`.../update.sh --podman`); in cron, after the script path. Start the container the first time with `podman compose up -d --build`. The script needs `podman compose` to work there (it runs `podman-compose` or `docker-compose` underneath).
+
 For a private repo the clone needs read access (a deploy key or credential helper); for a public one `git clone https://...` is enough. Check what happened with `journalctl --user -u stickynotes-update`.
 
 ## Version

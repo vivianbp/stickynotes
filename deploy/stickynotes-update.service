@@ -3,5 +3,5 @@ Description=Update stickynotes from git and rebuild if changed
 
 [Service]
 Type=oneshot
-# Adjust the path if you cloned somewhere else.
+# Adjust the path if you cloned somewhere else. Add --podman after it to use Podman instead of Docker.
 ExecStart=%h/stickynotes/scripts/update.sh

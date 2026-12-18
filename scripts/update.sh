@@ -1,7 +1,18 @@
 #!/usr/bin/env bash
 # Pull the latest stickynotes from origin and rebuild the container, but only when something changed.
-# Safe to run from cron or a systemd timer. Needs: git, docker compose, a .env next to compose.yml.
+# Safe to run from cron or a systemd timer. Needs: git, docker compose (or podman compose with --podman), a .env next to compose.yml.
+#
+# Usage: update.sh [--podman]
+#   --podman   build and run with `podman compose` instead of `docker compose`
 set -euo pipefail
+
+engine=docker
+case "${1:-}" in
+  "") ;;
+  --podman) engine=podman ;;
+  -h|--help) sed -n '2,7p' "$0"; exit 0 ;;
+  *) echo "update.sh: unknown option '$1' (try --podman)" >&2; exit 2 ;;
+esac
 cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.."
 
 exec 9>.update.lock
@@ -16,5 +27,5 @@ fi
 old=$(git rev-parse --short HEAD)
 git merge --ff-only --quiet "origin/$branch"   # refuses (and exits non-zero) if this clone has local commits
 echo "stickynotes: $old -> $(git rev-parse --short HEAD), rebuilding"
-STICKY_REV=$(git rev-parse --short HEAD) docker compose up -d --build
-docker image prune -f >/dev/null
+STICKY_REV=$(git rev-parse --short HEAD) "$engine" compose up -d --build
+"$engine" image prune -f >/dev/null
