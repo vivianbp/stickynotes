@@ -662,7 +662,10 @@ AI_ROUTES = {("POST", "/v1/chat/completions"), ("GET", "/v1/models"), ("GET", "/
 
 
 class AIServers:
-    """The Ollama servers the /ai proxy may use: [{id, name, url, model, enabled}] plus which one is tried first (`active`).
+    """The Ollama servers the /ai proxy may use: [{id, name, url, model, key, enabled}] plus which one is tried first (`active`).
+    `key` is an optional API key sent as `Authorization: Bearer` (OpenAI-compatible servers such as LibreChat's agents API). It is a secret:
+    view() never returns it (only `has_key`), the file is written 0600, and it is dropped when the server's address changes, so nobody who
+    can edit the list can point a stored key at a host of their own.
     Kept in ai.json next to the board (so the page, the Android app and the file-tool loop all share it). The others are fallbacks, tried
     in list order when the first one cannot be reached. Without ai.json, STICKY_AI_UPSTREAM seeds a single "Default" server."""
     MAX = 8
@@ -674,10 +677,10 @@ class AIServers:
         self.servers, self.active = [], ""
         try:
             j = json.loads(self.path.read_text())
-            self.servers, self.active = self.clean(j.get("servers") or [], j.get("active") or "")
+            self.servers, self.active = self.clean(j.get("servers") or [], j.get("active") or "", [])
         except FileNotFoundError:
             if seed_url:
-                self.servers, self.active = self.clean([{"id": "default", "name": "Default", "url": seed_url, "enabled": True}], "default")
+                self.servers, self.active = self.clean([{"id": "default", "name": "Default", "url": seed_url, "enabled": True}], "default", [])
         except (ValueError, AttributeError, OSError) as e:
             print("ai.json ignored: %s" % e, file=sys.stderr)
 
@@ -691,7 +694,9 @@ class AIServers:
             raise ValueError("link-local addresses are not allowed")
         return u
 
-    def clean(self, servers, active):
+    def clean(self, servers, active, prev):
+        """Validate a list. `prev` = the servers saved now: an entry with no new `key` keeps the saved one when its id and address match
+        (and `clear_key` is not set); a different address always loses the key."""
         if not isinstance(servers, list) or len(servers) > self.MAX:
             raise ValueError("at most %d servers" % self.MAX)
         out, ids, urls = [], set(), set()
@@ -707,15 +712,26 @@ class AIServers:
                 sid = secrets.token_hex(4)
             ids.add(sid)
             name = str(x.get("name") or "").strip()[:40] or urlparse(url).hostname
-            out.append({"id": sid, "name": name, "url": url, "model": str(x.get("model") or "").strip()[:100], "enabled": x.get("enabled") is not False})
+            key = x.get("key")
+            if key is not None and not isinstance(key, str):
+                raise ValueError("key must be text")
+            key = (key or "").strip()
+            if len(key) > 500 or any(ord(c) < 32 or ord(c) == 127 for c in key):
+                raise ValueError("that API key is not valid (one line, at most 500 characters)")
+            if not key and not x.get("clear_key"):
+                old = next((o for o in prev if o["id"] == sid and o["url"] == url), None)
+                key = old["key"] if old else ""
+            out.append({"id": sid, "name": name, "url": url, "model": str(x.get("model") or "").strip()[:100], "key": key, "enabled": x.get("enabled") is not False})
         active = active if any(o["id"] == active and o["enabled"] for o in out) else next((o["id"] for o in out if o["enabled"]), "")
         return out, active
 
     def set(self, servers, active):
-        servers, active = self.clean(servers, active)
         with self.lock:
+            servers, active = self.clean(servers, active, self.servers)
             tmp = self.path.with_name(self.path.name + ".tmp")
-            tmp.write_text(json.dumps({"servers": servers, "active": active}, indent=1))
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # holds API keys
+            with os.fdopen(fd, "w") as f:
+                f.write(json.dumps({"servers": servers, "active": active}, indent=1))
             os.replace(tmp, self.path)
             self.servers, self.active = servers, active
             self._models.clear()
@@ -730,7 +746,8 @@ class AIServers:
 
     def view(self):
         with self.lock:
-            return {"servers": [dict(s, **{k: v for k, v in self.health.get(s["id"], {}).items() if k in ("ok", "err", "ms", "at")}) for s in self.servers],
+            return {"servers": [dict({k: v for k, v in s.items() if k != "key"}, has_key=bool(s.get("key")),
+                                     **{k: v for k, v in self.health.get(s["id"], {}).items() if k in ("ok", "err", "ms", "at")}) for s in self.servers],
                     "active": self.active, "max": self.MAX}
 
     def models_of(self, srv):
@@ -739,7 +756,7 @@ class AIServers:
         if c and time.time() - c[0] < 30:
             return c[1], c[2]
         try:
-            names = ai_model_names(srv["url"])  # any HTTP answer means the server is there, even with no model list
+            names = ai_model_names(srv["url"], srv.get("key", ""))  # any HTTP answer means the server is there, even with no model list
             err = ""
         except Exception as e:
             names, err = [], str(e) or e.__class__.__name__
@@ -747,7 +764,7 @@ class AIServers:
         return names, err
 
 
-def ai_request(base, method, sub, data=None, ctype="application/json", connect_to=5, read_to=300):
+def ai_request(base, method, sub, data=None, ctype="application/json", connect_to=5, read_to=300, key=""):
     """One request to an Ollama server: (status, body, content-type). Raises OSError when it cannot be reached or times out.
     Unlike urllib, the connect timeout is short while a slow answer may take minutes, so a dead server is skipped in seconds."""
     u = urlparse(base)
@@ -755,24 +772,43 @@ def ai_request(base, method, sub, data=None, ctype="application/json", connect_t
     try:
         conn.connect()
         conn.sock.settimeout(read_to)
-        conn.request(method, u.path.rstrip("/") + sub, body=data, headers={"Content-Type": ctype} if data is not None else {})
+        headers = {"Content-Type": ctype} if data is not None else {}
+        if key:
+            headers["Authorization"] = "Bearer " + key
+        conn.request(method, u.path.rstrip("/") + sub, body=data, headers=headers)
         r = conn.getresponse()
         return r.status, r.read(), r.getheader("Content-Type") or "application/json"
     finally:
         conn.close()
 
 
-def ai_model_names(url):
+def ai_model_names(url, key=""):
     """The model names a server lists: Ollama's /api/tags, else the OpenAI-style /v1/models (llama.cpp and friends); [] when it has
     neither. Raises OSError when the server can't be reached."""
     for sub, pick in (("/api/tags", lambda j: [m["name"] for m in j.get("models") or []]), ("/v1/models", lambda j: [m["id"] for m in j.get("data") or []])):
-        st, b, _ = ai_request(url, "GET", sub, read_to=8)
+        st, b, _ = ai_request(url, "GET", sub, read_to=8, key=key)
+        if st in (401, 403):
+            raise OSError("HTTP %d: the server wants an API key, or this one is wrong" % st)
         if st == 200:
             try:
                 return pick(json.loads(b))
             except (ValueError, KeyError, TypeError, AttributeError):
                 pass
     return []
+
+
+def ai_plain_note(url, key):
+    """A warning when an API key would travel unencrypted to a host outside this network."""
+    if not key or not url.startswith("http://"):
+        return ""
+    import ipaddress
+    host = urlparse(url).hostname or ""
+    try:
+        ip = ipaddress.ip_address(host)
+        local = ip.is_private or ip.is_loopback
+    except ValueError:
+        local = "." not in host  # a bare name like "box" is on the local network; a dotted name is not
+    return "" if local else "The API key is sent unencrypted (http) to a host that is not on this network: use https."
 
 
 def same_model(a, b):
@@ -789,7 +825,8 @@ def ai_pick_model(srv, want, names):
 
 def ai_call(ai, method, sub, data=None, ctype="application/json", read_to=300):
     """Send a request to the first server that answers. Order: the chosen server, then the others in list order; a server that just
-    failed is tried last. Falls over on connection errors, timeouts, 502-504 and (for a chat) 404 = model not there; any other answer,
+    failed is tried last. Falls over on connection errors, timeouts, 502-504, 401/403 (key missing or wrong: another server may work) and
+    (for a chat) 404 = model not there; any other answer,
     including 4xx and 500, is the answer. Returns (status, body, content-type, server name); a chat's "model" is swapped for one the
     server has. When nothing answers: (502, {"error": ...}, ..., "")."""
     conf = ai["conf"]
@@ -810,14 +847,15 @@ def ai_call(ai, method, sub, data=None, ctype="application/json", read_to=300):
                 req["model"] = ai_pick_model(s, str(req.get("model") or ""), names)
                 body = json.dumps(req).encode()
             t0 = time.time()
-            st, b, ct = ai_request(s["url"], method, sub, body, ctype, read_to=read_to)
+            st, b, ct = ai_request(s["url"], method, sub, body, ctype, read_to=read_to, key=s.get("key", ""))
         except Exception as e:
             conf.mark(s["id"], False, str(e) or e.__class__.__name__, down=True)
             errs.append("%s: %s" % (s["name"], str(e) or e.__class__.__name__))
             continue
-        if st in (502, 503, 504) or (st == 404 and chat):
-            conf.mark(s["id"], False, "HTTP %d" % st, down=st != 404)
-            errs.append("%s: HTTP %d" % (s["name"], st))
+        if st in (401, 403) or st in (502, 503, 504) or (st == 404 and chat):
+            why = "HTTP %d%s" % (st, " (API key missing or wrong)" if st in (401, 403) else "")
+            conf.mark(s["id"], False, why, down=st not in (401, 403, 404))
+            errs.append("%s: %s" % (s["name"], why))
             continue
         conf.mark(s["id"], True, ms=int((time.time() - t0) * 1000))
         return st, b, ct, s["name"]
@@ -1094,16 +1132,21 @@ def make_handler(store, allowed_hosts, allowed_nets=(), ai=None):
                 try:
                     j = json.loads(self.body())
                     srv = next((s for s in conf.servers if s["id"] == j.get("id")), None) if j.get("id") else None
-                    url = srv["url"] if srv else AIServers.check_url(j.get("url"))
+                    url = AIServers.check_url(j.get("url")) if j.get("url") else (srv or {}).get("url") or AIServers.check_url(None)
+                    key = j.get("key") if isinstance(j.get("key"), str) else ""
+                    if not key.strip() and srv and srv["url"] == url:
+                        key = srv.get("key", "")  # the saved key goes only to the address it was saved for
+                    key = key.strip()
+                    note = ai_plain_note(url, key)
                 except (ValueError, AttributeError) as e:
                     return self.send(400, {"error": str(e)})
                 t0 = time.time()
                 try:
-                    models = ai_model_names(url)
-                    out = {"ok": True, "ms": int((time.time() - t0) * 1000), "models": models, "error": ""}
+                    models = ai_model_names(url, key)
+                    out = {"ok": True, "ms": int((time.time() - t0) * 1000), "models": models, "error": "", "note": note}
                 except Exception as e:
-                    out = {"ok": False, "ms": 0, "models": [], "error": str(e) or e.__class__.__name__}
-                if srv:
+                    out = {"ok": False, "ms": 0, "models": [], "error": str(e) or e.__class__.__name__, "note": note}
+                if srv and srv["url"] == url:
                     conf.mark(srv["id"], out["ok"], out["error"], down=not out["ok"], ms=out["ms"])
                 return self.send(200, out)
             if (self.command, sub) not in AI_ROUTES:

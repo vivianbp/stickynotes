@@ -11,8 +11,9 @@ spec.loader.exec_module(srv)
 
 class Fake:
     """A fake Ollama: models list, a chat answer naming itself, optional forced status for chat."""
-    def __init__(self, name, models=("m1",), chat_status=200, tags=True, v1=False):
+    def __init__(self, name, models=("m1",), chat_status=200, tags=True, v1=False, need_key=None):
         self.name, self.models, self.chat_status, self.tags, self.v1, self.seen = name, list(models), chat_status, tags, v1, []
+        self.need_key, self.auth = need_key, []  # need_key: answer 401 unless "Authorization: Bearer <need_key>"
         me = self
 
         class H(BaseHTTPRequestHandler):
@@ -22,7 +23,15 @@ class Fake:
                 d = json.dumps(obj).encode()
                 self.send_response(code); self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d)
 
+            def denied(self):
+                me.auth.append(self.headers.get("Authorization"))
+                if me.need_key and self.headers.get("Authorization") != "Bearer " + me.need_key:
+                    self.out(401, {"error": "unauthorized"})
+                    return True
+
             def do_GET(self):
+                if self.denied():
+                    return
                 if self.path == "/api/tags" and me.tags:
                     return self.out(200, {"models": [{"name": m} for m in me.models]})
                 if self.path == "/v1/models" and me.v1:
@@ -31,6 +40,8 @@ class Fake:
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if self.denied():
+                    return
                 me.seen.append(body)
                 if me.chat_status != 200:
                     return self.out(me.chat_status, {"error": "forced %d" % me.chat_status})
@@ -220,6 +231,75 @@ class Config(unittest.TestCase):
         self.assertEqual([s["id"] for s in c.order()], ["c", "a", "b"])
 
 
+class ApiKeys(unittest.TestCase):
+    """Per-server API keys (a friend's LibreChat, or any OpenAI-compatible server): sent as a Bearer token, never shown again."""
+    def new(self):
+        return srv.AIServers(os.path.join(tempfile.mkdtemp(), "ai.json"))
+
+    def test_key_is_sent_for_chat_and_model_list(self):
+        f = Fake("K", models=["m1"], v1=True, tags=False, need_key="sekret")
+        try:
+            ai = mk(("k", f.url, {"key": "sekret"}))
+            self.assertEqual(chat(ai)[0], 200)
+            self.assertTrue(f.auth and all(a == "Bearer sekret" for a in f.auth), f.auth)
+        finally:
+            f.stop()
+
+    def test_missing_or_wrong_key_falls_over_and_says_so(self):
+        locked, open_ = Fake("L", need_key="right"), Fake("O")
+        try:
+            for key in ("", "zz-badkey-9876"):
+                ai = mk(("l", locked.url, {"key": key}), ("o", open_.url, {}))
+                st, j, name = chat(ai)
+                self.assertEqual((st, name), (200, "o"))
+                self.assertIn("API key", ai["conf"].health["l"]["err"])
+            only = mk(("l", locked.url, {"key": "zz-badkey-9876"}))
+            st, j, name = chat(only)
+            self.assertEqual(st, 502); self.assertIn("API key", j["error"]); self.assertNotIn("zz-badkey-9876", j["error"])
+        finally:
+            locked.stop(); open_.stop()
+
+    def test_view_never_returns_the_key(self):
+        c = self.new()
+        c.set([{"id": "a", "url": "http://a", "key": "topsecret"}], "a")
+        v = c.view()
+        self.assertTrue(v["servers"][0]["has_key"]); self.assertNotIn("key", v["servers"][0])
+        self.assertNotIn("topsecret", json.dumps(v))
+        self.assertEqual(srv.AIServers(c.path).servers[0]["key"], "topsecret")  # but it survives a restart
+        self.assertEqual(os.stat(c.path).st_mode & 0o777, 0o600)
+
+    def test_saving_without_a_key_keeps_it_unless_the_address_changes(self):
+        c = self.new()
+        c.set([{"id": "a", "url": "http://a", "key": "k1"}], "a")
+        c.set([{"id": "a", "url": "http://a/", "name": "renamed"}], "a")
+        self.assertEqual(c.servers[0]["key"], "k1")
+        c.set([{"id": "a", "url": "http://a", "key": ""}], "a")  # the page sends a blank box for "unchanged"
+        self.assertEqual(c.servers[0]["key"], "k1")
+        c.set([{"id": "a", "url": "http://a", "key": "k2"}], "a")
+        self.assertEqual(c.servers[0]["key"], "k2")
+        c.set([{"id": "a", "url": "http://evil.example"}], "a")  # same id, other host: the key must not follow
+        self.assertEqual(c.servers[0]["key"], "")
+        c.set([{"id": "a", "url": "http://a", "key": "k3"}], "a")
+        c.set([{"id": "b", "url": "http://a"}], "b")  # a new id at the same address does not inherit it either
+        self.assertEqual(c.servers[0]["key"], "")
+        c.set([{"id": "b", "url": "http://a", "key": "k4"}], "b")
+        c.set([{"id": "b", "url": "http://a", "clear_key": True}], "b")
+        self.assertEqual(c.servers[0]["key"], "")
+
+    def test_bad_keys_are_refused(self):
+        c = self.new()
+        for bad in ("two\nlines", "x" * 501, 5, ["k"], "tab\there"):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                c.set([{"url": "http://a", "key": bad}], "")
+
+    def test_plain_http_note(self):
+        self.assertEqual(srv.ai_plain_note("http://10.0.0.5:3080", "k"), "")
+        self.assertEqual(srv.ai_plain_note("http://localhost:3080", "k"), "")
+        self.assertEqual(srv.ai_plain_note("http://chat.example.com", ""), "")
+        self.assertIn("unencrypted", srv.ai_plain_note("http://chat.example.com", "k"))
+        self.assertEqual(srv.ai_plain_note("https://chat.example.com", "k"), "")
+
+
 class Http(unittest.TestCase):
     """The real handler: /ai/config, /ai/servers, /ai/servers/test and a proxied chat."""
     @classmethod
@@ -243,6 +323,29 @@ class Http(unittest.TestCase):
                 return x.status, json.loads(x.read())
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
+
+    def test_keys_over_http(self):
+        locked, spy = Fake("L", need_key="right"), Fake("S")
+        try:
+            st, j = self.req("POST", "/ai/servers", {"servers": [{"id": "lk", "name": "locked", "url": locked.url, "key": "right"}], "active": "lk"})
+            self.assertEqual(st, 200); self.assertNotIn("right", json.dumps(j)); self.assertTrue(j["servers"][0]["has_key"])
+            self.assertNotIn("right", json.dumps(self.req("GET", "/ai/servers")[1]))
+            st, t = self.req("POST", "/ai/servers/test", {"id": "lk", "url": locked.url})  # saved key, same address
+            self.assertTrue(t["ok"], t)
+            st, t = self.req("POST", "/ai/servers/test", {"url": locked.url})  # no id and no key typed: 401
+            self.assertFalse(t["ok"]); self.assertIn("API key", t["error"])
+            st, t = self.req("POST", "/ai/servers/test", {"url": locked.url, "key": "right"})  # a key typed into an unsaved row
+            self.assertTrue(t["ok"], t)
+            spy.auth.clear()
+            st, t = self.req("POST", "/ai/servers/test", {"id": "lk", "url": spy.url})  # saved key must not go to another host
+            self.assertTrue(t["ok"]); self.assertEqual(set(spy.auth), {None}, spy.auth)
+            st, j = self.req("POST", "/ai/servers", {"servers": [{"id": "lk", "name": "locked", "url": locked.url, "key": ""}], "active": "lk"})
+            self.assertTrue(j["servers"][0]["has_key"])  # blank = unchanged
+            st, j = self.req("POST", "/ai/servers", {"servers": [{"id": "lk", "name": "locked", "url": locked.url, "clear_key": True}], "active": "lk"})
+            self.assertFalse(j["servers"][0]["has_key"])
+            self.req("POST", "/ai/servers", {"servers": [], "active": ""})
+        finally:
+            locked.stop(); spy.stop()
 
     def test_flow(self):
         self.assertEqual(self.req("GET", "/ai/config")[1]["enabled"], False)
