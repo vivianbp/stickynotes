@@ -13,6 +13,12 @@ case "${1:-}" in
   -h|--help) sed -n '2,7p' "$0"; exit 0 ;;
   *) echo "update.sh: unknown option '$1' (try --podman)" >&2; exit 2 ;;
 esac
+
+# Rootless Podman maps the container's root to you; any other user inside the container can't write the board folder.
+if [ "$engine" = podman ] && [ "$(id -u)" != 0 ]; then
+  export STICKY_UID=0 STICKY_GID=0
+fi
+
 cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.."
 
 exec 9>.update.lock
