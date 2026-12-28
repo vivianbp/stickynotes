@@ -8,6 +8,8 @@ each window tagged @ccdir). The mapping board-project -> folder is ~/.config/sti
   claude-route ensure [project ...]      start a Claude window for mapped projects that have none (`ccdd`, detached)
   claude-route send <ticket-id> [text]   tell the ticket's project Claude to work on it; text defaults to the standard work prompt
   claude-route dispatch                  one message per project that has selected tickets, to that project's Claude only
+  claude-route resume                type "continue" into windows whose Claude stopped at the usage limit and didn't pick up by itself (the watcher
+                                         does this every minute; --no-resume turns that off). --dry-run shows what it would do.
   claude-route watch [--once]            run on the host: serve the board's ▶ buttons (types the work prompt into that project's window, starting
                                          the window if needed) and, for projects new on the board, add them to the map and start their window.
                                          --create-dirs also makes ~/projects/<slug> for a new project; --interval=N seconds (default 3).
@@ -16,7 +18,8 @@ each window tagged @ccdir). The mapping board-project -> folder is ~/.config/sti
 Options for send/dispatch: --dry-run (show, don't type), --start (start the window first if missing), --force (type even if the Claude looks busy).
 Env: STICKY_URL (default http://127.0.0.1:8787), CLAUDE_ROUTE_MAP (default ~/.config/stickynotes/claude-map.json), CC_SESSION (default from the map, else "claude"),
      CLAUDE_ROUTE_ZSH (the claude-tmux.zsh that defines ccdd; default: the one next to this script, else ~/.config/zsh/claude-tmux.zsh),
-     CLAUDE_PROJECTS (where new project folders go, default ~/projects).
+     CLAUDE_PROJECTS (where new project folders go, default ~/projects),
+     CLAUDE_ROUTE_RESUME_GRACE (seconds after a limit resets before resume steps in, default 300: Claude Code's own auto-continue goes first).
 """
 import json, os, re, shlex, subprocess, sys, time, unicodedata, urllib.request
 from pathlib import Path
@@ -172,6 +175,102 @@ def log(msg):
     print(time.strftime("%H:%M:%S"), msg, flush=True)
 
 
+RESUME_TEXT = "continue (the usage limit that stopped you has reset; restart any subagents it cut off)"
+RESUME_GRACE = float(os.environ.get("CLAUDE_ROUTE_RESUME_GRACE", 300))
+RESUME_MAX_AGE = 86400  # leave sessions alone whose limit reset longer ago than this: the user has moved on
+
+
+def child_of(pid, ancestor):
+    """Is pid [ancestor] or one of its descendants? (Linux /proc.)"""
+    for _ in range(10):
+        if pid == ancestor:
+            return True
+        try:
+            pid = int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[1])
+        except (OSError, ValueError, IndexError):
+            return False
+    return False
+
+
+def claude_sessions(m):
+    """[(window_id, folder, session file data)] for the Claude running in each window, from Claude Code's ~/.claude/sessions/<pid>.json."""
+    r = tmux("list-panes", "-s", "-t", session(m), "-F", "#{window_id}\t#{pane_id}\t#{pane_pid}\t#{@ccdir}")
+    panes = {f"{session(m)}:{w}.{p}": (w, int(pid), d) for w, p, pid, d in (l.split("\t") for l in r.stdout.splitlines()) if d}
+    out = {}
+    for f in (HOME / ".claude/sessions").glob("*.json"):
+        try:
+            d = json.loads(f.read_text())
+            wid, pane_pid, folder = panes[d["tmux"]]
+            # tmux ids start over with a new server, so an old file can name a live pane: the process must really be in it
+            if child_of(int(d["pid"]), pane_pid):
+                out[wid] = (wid, folder, d)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    return list(out.values())
+
+
+def limit_stop(session_id):
+    """(error id, reset time) if the session's last reply is "you've hit your usage limit", else None."""
+    if not re.fullmatch(r"[A-Za-z0-9-]+", str(session_id)):
+        return None
+    for f in (HOME / ".claude/projects").glob(f"*/{session_id}.jsonl"):
+        with f.open("rb") as fh:
+            fh.seek(max(0, f.stat().st_size - 1_000_000))
+            lines = fh.read().splitlines()
+        for line in reversed(lines):
+            try:
+                e = json.loads(line)
+                if e.get("type") != "assistant" or e.get("isSidechain"):
+                    continue
+                if not (e.get("isApiErrorMessage") and e.get("apiError") == "usage_limit_reached"):
+                    return None
+                return str(e["uuid"]), float(e["quotaLimits"]["resetsAt"])
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+    return None
+
+
+def screen(wid):
+    """(the visible pane, what the user has typed into the prompt box or None if there is no prompt box)."""
+    raw = tmux("capture-pane", "-p", "-e", "-t", wid).stdout
+    typed = None
+    for line in raw.splitlines():
+        line = re.sub(r"\x1b\[2m.*?(\x1b\[(0|22)?m|$)", "", line)  # dim text is Claude's suggestion, not the user's
+        line = re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
+        if line.startswith("\u276f"):
+            typed = line[1:].strip()
+    return re.sub(r"\x1b\[[0-9;]*m", "", raw), typed
+
+
+def resume(m, done, dry=False):
+    """Nudge the Claudes that are still stopped at a usage limit after it has reset. [done] holds the errors already dealt with."""
+    for wid, folder, d in claude_sessions(m):
+        stop = limit_stop(d.get("sessionId"))
+        if not stop or stop[0] in done or d.get("status") == "busy":
+            continue
+        late = time.time() - stop[1]
+        if not RESUME_GRACE <= late <= RESUME_MAX_AGE:
+            continue
+        text, typed = screen(wid)
+        if "esc to interrupt" in text:
+            continue
+        if "What do you want to do?" in text:  # the limit menu is still open: close it (not in a dry run)
+            if dry:
+                log(f"would close the limit menu and continue {folder} (window {wid})"); continue
+            tmux("send-keys", "-t", wid, "Escape")
+            time.sleep(1)
+            text, typed = screen(wid)
+        if typed != "":
+            continue  # a half-written message (or no prompt box at all): typing would send it, so try again later
+        if dry:
+            log(f"would continue {folder} (window {wid})"); continue
+        tmux("send-keys", "-t", wid, "-l", RESUME_TEXT)
+        time.sleep(0.3)
+        tmux("send-keys", "-t", wid, "Enter")
+        done.add(stop[0])
+        log(f"usage limit reset: continued {folder} (window {wid})")
+
+
 SCRIPT = Path(__file__).resolve()
 
 
@@ -211,12 +310,19 @@ def watch(opts):
     create = "--create-dirs" in opts
     every = next((float(o.split("=")[1]) for o in opts if o.startswith("--interval=")), 3.0)
     last_sync, first = 0.0, {}
+    last_resume, resumed = 0.0, set()
     reload = {"stamp": script_stamp()}
     if "--once" not in opts:
         log("watching" + ("" if "--no-reload" in opts else "; restarts itself when this script changes"))
     while True:
         try:
             m = load_map()
+            if "--no-resume" not in opts and time.time() - last_resume > 60:
+                last_resume = time.time()
+                try:
+                    resume(m, resumed, "--dry-run" in opts)
+                except Exception as e:  # never let this stop the board's buttons
+                    log(f"resume error: {e}")
             if time.time() - last_sync > 60 or any(r["status"] == "queued" and project_entry(m, r["name"])[1] is None
                                                   for r in api("/api/execute")["requests"]):
                 last_sync = time.time()
@@ -327,6 +433,8 @@ def main(argv):
     elif cmd == "sync":
         for name, d in sync_map(m, "--create-dirs" in opts):
             print(f"added {name}: {d if d else '(no folder ~/projects/' + slug(name) + ' yet; set it in the map)'}")
+    elif cmd == "resume":
+        resume(m, set(), "--dry-run" in opts)
     elif cmd == "watch":
         watch(opts)
     elif cmd == "ensure":

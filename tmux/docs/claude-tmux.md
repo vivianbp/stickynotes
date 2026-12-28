@@ -7,7 +7,7 @@ This folder (`tmux/`) holds all of it: the zsh functions, the tmux config, the b
 | File | What it is |
 |---|---|
 | `claude-tmux.zsh` | The shell functions: `cc`, `ccd`, `ccdd`, `ccr`, `ccall`, `ccls`, `ccfix`, `cc-snapshot`, `tm`, `tl`, `tk`, `cchelp` |
-| `claude-route` | Python script that maps board projects to folders and types prompts into the right window (`map`, `whoami`, `sync`, `ensure`, `send`, `dispatch`, `watch`) |
+| `claude-route` | Python script that maps board projects to folders and types prompts into the right window (`map`, `whoami`, `sync`, `ensure`, `send`, `dispatch`, `resume`, `watch`) |
 | `tmux.conf` | tmux settings the setup assumes (mouse, 1-based windows, no auto-rename, status bar) |
 | `claude-map.example.json` | Example of the map from board project name to folder |
 | `units/*.service`, `units/*.timer` | systemd user unit templates for non-NixOS Linux |
@@ -49,6 +49,7 @@ tmux keys (prefix `Ctrl-b`): `c` new window, `n`/`p` next/previous, `1`-`9` jump
 | `claude-route ensure [project ...]` | Start a window for mapped projects that have none |
 | `claude-route send <ticket-id> [text]` | Tell that ticket's project Claude to work on it |
 | `claude-route dispatch` | One message per project that has selected tickets |
+| `claude-route resume` | Type "continue" into windows still stopped at a usage limit 5 minutes after it reset (the watcher does this every minute; `--no-resume` turns it off) |
 | `claude-route watch` | Run on the host: serve the board's ▶ buttons and "Work on now", and start windows for projects new on the board |
 
 `send` and `dispatch` refuse a window whose Claude looks busy (it shows "esc to interrupt") unless you pass `--force`; `--dry-run` shows what would be typed, `--start` starts a missing window first.
@@ -97,3 +98,10 @@ To make a hand-made window restorable: `tmux set-option -w -t claude:NAME @ccdir
 ## Tests
 
 `tmux/test.sh` starts a throwaway tmux server in a scratch `HOME` (it unsets `$TMUX`, because inside tmux that variable overrides `TMUX_TMPDIR`), a fake `claude`, and a scratch board server on a free port. It checks `whoami`, `map`, `ensure`, `send` (dry run, typing, busy refusal, `--force`), the snapshot and `ccall` restore after the server dies, the watcher's self-restart and its refusal of a broken edit, that control characters in a board project name never reach a window, that unsafe project names are not auto-mapped, whoami through a symlinked folder, and that no private names or addresses are shipped in `tmux/` (generic address patterns, plus your own from the git-ignored `tmux/.leak-patterns` or `$CLAUDE_TMUX_LEAK_EXTRA`, one extended regex per line). It never touches your real session, registry, map or board.
+
+## After a usage limit
+
+Claude Code (2.1.234+) has "Continue automatically at usage limit" (`/config`, on by default), but it doesn't always carry a session
+on. `resume` is the backstop. It reads each window's transcript (found through `~/.claude/sessions/`), and acts only when the last reply
+is still the limit error and the reset was between 5 minutes and 24 hours ago. It skips a window that is busy or has something typed
+in its prompt box. It needs no model of its own and only covers Claudes running in the tmux session.

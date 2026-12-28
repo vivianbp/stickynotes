@@ -77,6 +77,22 @@ tmux kill-server; sleep .5
 zsh -c "source $Z && ccall -d" >"$T/ccall.log" 2>&1; sleep 2
 check "ccall -d restores the windows after the server died" "$(tmux list-windows -t claude -F '#{@ccdir}' 2>/dev/null)" "$HOME/projects/alpha"
 
+# --- resume after a usage limit (a made-up Claude session file and transcript for the Alpha window)
+read -r RW RP RPID < <(tmux list-panes -s -t claude -F '#{window_id} #{pane_id} #{pane_pid} #{@ccdir}' | awk -v d="$HOME/projects/alpha" '$4==d{print $1, $2, $3}')
+mkdir -p "$HOME/.claude/sessions" "$HOME/.claude/projects/x"
+echo "{\"pid\":$RPID,\"sessionId\":\"s1\",\"status\":\"idle\",\"tmux\":\"claude:$RW.$RP\"}" > "$HOME/.claude/sessions/$RPID.json"
+limit() { echo "{\"type\":\"assistant\",\"uuid\":\"u1\",\"isApiErrorMessage\":true,\"apiError\":\"usage_limit_reached\",\"quotaLimits\":{\"resetsAt\":$(($(date +%s)+$1))}}" > "$HOME/.claude/projects/x/s1.jsonl"; }
+prompt() { tmux send-keys -t "$RW" C-u; tmux send-keys -t "$RW" -l "❯ $1"; tmux send-keys -t "$RW" Enter; sleep .5; }
+limit -600; prompt ""
+check "resume --dry-run finds the stopped window" "$(python3 "$R" resume --dry-run)" "would continue $HOME/projects/alpha"
+limit 600;  check "resume waits for the reset" "[$(python3 "$R" resume --dry-run)]" "[]"
+limit -60;  check "resume leaves Claude's own auto-continue time to act" "[$(python3 "$R" resume --dry-run)]" "[]"
+limit -600; prompt "half written"; check "resume never types over a draft" "[$(python3 "$R" resume)]" "[]"
+prompt ""; check "resume types continue" "$(python3 "$R" resume)" "continued $HOME/projects/alpha"
+sleep .5; check "the text reached the window" "$(tmux capture-pane -p -J -t "$RW")" "usage limit that stopped you"
+echo '{"type":"assistant","uuid":"u2"}' >> "$HOME/.claude/projects/x/s1.jsonl"
+prompt ""; check "resume ignores a session that already carried on" "[$(python3 "$R" resume)]" "[]"
+
 # --- the watcher restarts itself when its script changes (copy, unreachable board: it only polls and logs)
 mkdir -p "$T/rt"; cp "$R" "$Z" "$T/rt/"
 STICKY_URL="http://127.0.0.1:1" python3 "$T/rt/claude-route" watch --interval=1 >"$T/watch.log" 2>&1 & WPID=$!
