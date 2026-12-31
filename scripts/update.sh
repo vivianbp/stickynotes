@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pull the latest stickynotes from origin and rebuild the container, but only when something changed.
+# Pull the latest stickynotes from origin and rebuild the container, but only when the clone or the running container is behind.
 # Safe to run from cron or a systemd timer. Needs: git, docker compose (or podman compose with --podman), a .env next to compose.yml.
 #
 # Usage: update.sh [--podman]
@@ -31,12 +31,22 @@ if [ -e "$flag" ]; then asked=1; rm -f "$flag"; fi   # removed first, so a faili
 
 git fetch --quiet origin
 branch=$(git rev-parse --abbrev-ref HEAD)
-if [ "$asked" = 0 ] && [ "$(git rev-parse HEAD)" = "$(git rev-parse "origin/$branch")" ]; then
-  exit 0                      # up to date
+# The commit the running container was built from; empty if it was built without one. Differs from HEAD after a `git pull` by hand
+# or a failed build. With no container at all, only new commits start one.
+if built=$("$engine" inspect stickynotes --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null); then
+  built=$(printf '%s\n' "$built" | sed -n 's/^STICKY_REV=//p')
+else
+  built=none
 fi
 
 old=$(git rev-parse --short HEAD)
-git merge --ff-only --quiet "origin/$branch"   # refuses (and exits non-zero) if this clone has local commits
-echo "stickynotes: $old -> $(git rev-parse --short HEAD), rebuilding"
-STICKY_REV=$(git rev-parse --short HEAD) "$engine" compose up -d --build
+if [ "$(git rev-parse HEAD)" != "$(git rev-parse "origin/$branch")" ]; then
+  git merge --ff-only --quiet "origin/$branch"   # refuses (and exits non-zero) if this clone has diverged; does nothing if only ahead
+fi
+new=$(git rev-parse --short HEAD)
+if [ "$asked" = 0 ] && [ "$old" = "$new" ] && { [ "$built" = "$new" ] || [ "$built" = none ]; }; then
+  exit 0                      # up to date
+fi
+echo "stickynotes: ${built:-unknown} -> $new, rebuilding"
+STICKY_REV=$new "$engine" compose up -d --build
 "$engine" image prune -f >/dev/null

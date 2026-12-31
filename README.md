@@ -148,7 +148,7 @@ Setup, the project-to-folder map, the zsh helpers and the systemd units are desc
 
 ## Keeping it up to date
 
-On the machine that runs it, clone the repo and start it once as above. Then `scripts/update.sh` does the updating: it fetches `origin`, and only if there is something new it fast-forwards the clone and runs `docker compose up -d --build`. It does nothing when already current, and refuses to run over local commits. Your board and `.env` are not in the repo, so updates never touch them.
+On the machine that runs it, clone the repo and start it once as above. Then `scripts/update.sh` does the updating: it fetches `origin`, and only if there is something new it fast-forwards the clone and runs `docker compose up -d --build`. It also rebuilds when the running container is older than the clone (after a `git pull` by hand, or a failed build), does nothing when both are current, and refuses to merge into a clone that has diverged. Your board and `.env` are not in the repo, so updates never touch them.
 
 Run it every 5 minutes with a systemd user timer:
 
