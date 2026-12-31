@@ -3,16 +3,27 @@
 # Safe to run from cron or a systemd timer. Needs: git, docker compose (or podman compose with --podman), a .env next to compose.yml.
 #
 # Usage: update.sh [--podman]
-#   --podman   build and run with `podman compose` instead of `docker compose`
+#   --podman   build and run with `podman compose`; without it, Podman is used when it is what runs the stickynotes container
 set -euo pipefail
 
-engine=docker
+engine=
 case "${1:-}" in
   "") ;;
   --podman) engine=podman ;;
   -h|--help) sed -n '2,7p' "$0"; exit 0 ;;
   *) echo "update.sh: unknown option '$1' (try --podman)" >&2; exit 2 ;;
 esac
+
+# Without --podman, use whichever engine has the stickynotes container; with no container yet, Docker if it is really Docker.
+if [ -z "$engine" ]; then
+  has() { command -v "$1" >/dev/null && "$1" inspect stickynotes >/dev/null 2>&1; }
+  real_docker() { command -v docker >/dev/null && ! docker --version 2>/dev/null | grep -qi podman; }   # Fedora's podman-docker
+  if real_docker && has docker; then engine=docker
+  elif has podman; then engine=podman
+  elif real_docker || ! command -v podman >/dev/null; then engine=docker
+  else engine=podman
+  fi
+fi
 
 # Rootless Podman maps the container's root to you; any other user inside the container can't write the board folder.
 if [ "$engine" = podman ] && [ "$(id -u)" != 0 ]; then

@@ -161,7 +161,7 @@ Run it every 5 minutes with a systemd user timer:
 
 Or with cron: `*/5 * * * * /path/to/stickynotes/scripts/update.sh >> ~/stickynotes-update.log 2>&1`.
 
-On a machine that uses Podman instead of Docker, run the script with `--podman` (it then calls `podman compose` and `podman image prune`). In the systemd unit, add it to `ExecStart` (`.../update.sh --podman`); in cron, after the script path. Start the container the first time with `STICKY_UID=0 STICKY_GID=0 podman compose up -d --build`. The script needs `podman compose` to work there (it runs `podman-compose` or `docker-compose` underneath).
+On a machine that uses Podman instead of Docker, the script notices (Podman has the `stickynotes` container, or there is no real Docker) and calls `podman compose` and `podman image prune`; `--podman` forces it. Start the container the first time with `STICKY_UID=0 STICKY_GID=0 podman compose up -d --build`. The script needs `podman compose` to work there (it runs `podman-compose` or `docker-compose` underneath).
 
 Rootless Podman differs from Docker in ways that matter:
 
