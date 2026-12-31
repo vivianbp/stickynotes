@@ -140,6 +140,7 @@ dialog.wide .artta{height:68vh}
   <button id="donebtn" title="Hide or show finished tickets in every column (this browser only)">Hide done</button>
   <button id="holdbtn" title="Hide or show tickets on hold (priority 0) in every column (this browser only)">Hide hold</button>
   <button id="agentbtn" title="Allow the agent API (window.stickynotes) to write">Agent write: off</button>
+  <button id="updbtn" class="pri" hidden></button>
   <button id="files">📁 Files</button>
   <button id="exp">Export</button>
   <button id="imp">Import</button>
@@ -835,6 +836,17 @@ function settings(){const d=$("#dlg");d.innerHTML=`<b>Settings</b>
   d.querySelector("#aks").onclick=async()=>{const sv=d.querySelector("#srvs");if(sv&&sv.dataset.loaded){try{const r=await fetch("ai/servers",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(srvCollect(sv))}),o=await r.json();if(!r.ok){toast("Servers not saved: "+(o.error||r.status));return}AI=await fetch("ai/config").then(r=>r.json())}catch(e){toast("Servers not saved: "+e.message);return}}
   try{localStorage.setItem("sn.key",d.querySelector("#ak").value.trim());const m=d.querySelector("#am");if(m)localStorage.setItem("sn.model",m.value.trim());const at=d.querySelector("#at");if(at)localStorage.setItem("sn.think",at.checked?"1":"0");const af=d.querySelector("#af");if(af)localStorage.setItem("sn.files",af.checked?"1":"0")}catch(e){}S.chat=d.querySelector("#sc").checked;save();d.close();render();toast("Saved")};if(!d.open)d.showModal();if(AI)srvLoad(d)}
 $("#gear").onclick=settings;
+// A newer release on GitHub than the server is running: offer to update (the host does the work, see deploy/stickynotes-update.path).
+let newVer="";
+async function checkUpdate(){if(!remote)return;try{const u=await(await fetch("/api/update")).json(),b=$("#updbtn");newVer=u.latest||"";b.hidden=!u.available;
+  if(u.available&&!b.disabled){b.textContent="⬆ Update to "+newVer;b.title="This server runs "+u.current+". Rebuilds it with the new release."}}catch(e){}}
+$("#updbtn").onclick=async()=>{const b=$("#updbtn");b.disabled=true;b.textContent="Updating…";
+  try{const r=await fetch("/api/update",{method:"POST",headers:{"content-type":"application/json"},body:"{}"});if(!r.ok)throw new Error((await r.json()).error||r.status);
+    for(let i=0;i<60;i++){await new Promise(z=>setTimeout(z,3000));try{const v=await(await fetch("/api/version")).json();if(v.version===newVer){location.reload();return}}catch(e){}}
+    toast("Still on the old version. Is stickynotes-update.path enabled on the server? See the README.")}
+  catch(e){toast("Update failed: "+e.message)}
+  b.disabled=false;checkUpdate()};
+setInterval(checkUpdate,3600000);
 $("#idea").onsubmit=e=>{e.preventDefault();const i=$("#ideain"),v=i.value.trim();if(!v)return;i.value="";
   const p=S.projects.find(x=>x.id===$("#ideaproj").value)||catchall();
   const t=S.chat?newTicket(v.slice(0,80),{desc:v.length>80?v:""}):newTicket(firstLine(v),{kind:"simple",desc:v});p.tickets.unshift(t);if(S.chat)t.chat.push({role:"user",text:v});save();render();turn(t)};
@@ -862,7 +874,7 @@ async function attach(){ /* server mode: only when served over http(s) by server
       S=edited?norm(mergeBoards(loadBase,S,theirs)):theirs; /* edits made while the server was unreachable are merged in, not dropped */
       store.set(JSON.stringify(S));render();syncState("● synced");if(edited){dirty=true;pushT=setTimeout(push,100)}}
     else{base=clone(S);save();syncState("● synced")}  // fresh server: push the local board up
-    setInterval(poll,3000)}catch(e){syncState("○ offline");setTimeout(attach,5000)}
+    setInterval(poll,3000);checkUpdate()}catch(e){syncState("○ offline");setTimeout(attach,5000)}
 }
 if(/^https?:$/.test(location.protocol))attach();
 

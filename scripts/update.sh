@@ -24,9 +24,14 @@ cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.."
 exec 9>.update.lock
 flock -n 9 || exit 0          # a previous run is still going
 
+# The page's Update button leaves this file (see deploy/stickynotes-update.path): rebuild even if the clone is already current.
+flag="$HOME/.local/share/stickynotes/update-requested"
+asked=0
+if [ -e "$flag" ]; then asked=1; rm -f "$flag"; fi   # removed first, so a failing build can't retrigger itself
+
 git fetch --quiet origin
 branch=$(git rev-parse --abbrev-ref HEAD)
-if [ "$(git rev-parse HEAD)" = "$(git rev-parse "origin/$branch")" ]; then
+if [ "$asked" = 0 ] && [ "$(git rev-parse HEAD)" = "$(git rev-parse "origin/$branch")" ]; then
   exit 0                      # up to date
 fi
 

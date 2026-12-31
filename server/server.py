@@ -70,6 +70,47 @@ def version_info():
     return {"version": ver or "dev", "rev": os.environ.get("STICKY_REV", "").strip()}
 
 
+# Where "is there a newer release?" is asked: GitHub's latest release of STICKY_RELEASE_REPO (empty = never ask).
+RELEASE_REPO = os.environ.get("STICKY_RELEASE_REPO", "vivianbp/stickynotes").strip()
+RELEASE_URL = os.environ.get("STICKY_RELEASE_URL") or (f"https://api.github.com/repos/{RELEASE_REPO}/releases/latest" if RELEASE_REPO else "")
+
+
+def semver(s):
+    m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", str(s or "").strip())
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+class Updates:
+    """Compares VERSION with the latest release and asks the host to update. The container can't rebuild itself, so a request is a file
+    next to the board that deploy/stickynotes-update.path watches; scripts/update.sh removes it."""
+
+    def __init__(self, folder, url=None):
+        self.flag = Path(folder) / "update-requested"
+        self.url = RELEASE_URL if url is None else url
+        self.latest, self.expires = None, 0.0
+
+    def check(self):
+        if self.url and time.time() >= self.expires:
+            self.expires = time.time() + 900  # after a failure, try again in 15 minutes
+            try:
+                req = urllib.request.Request(self.url, headers={"User-Agent": "stickynotes", "Accept": "application/vnd.github+json"})
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    tag = str(json.load(r).get("tag_name", ""))
+                self.latest = tag.lstrip("v") if semver(tag) else None
+                self.expires = time.time() + 6 * 3600
+            except Exception:
+                pass  # offline, rate limited or no release yet
+        cur = version_info()["version"]
+        new, have = semver(self.latest), semver(cur)
+        return {"current": cur, "latest": self.latest, "available": bool(new and have and new > have), "requested": self.flag.exists()}
+
+    def request(self):
+        if not self.check()["available"]:
+            return False
+        self.flag.write_text(self.latest + "\n")
+        return True
+
+
 def clamp_mode(v):
     """Ticket mode: "" = auto (the session just does the work), "plan" = plan first and wait for my "Execute plan"."""
     return "plan" if isinstance(v, str) and v.strip().casefold() == "plan" else ""
@@ -1064,6 +1105,8 @@ EXEC = ExecQueue()
 
 
 def make_handler(store, allowed_hosts, allowed_nets=(), ai=None):
+    updates = Updates(store.path.parent)
+
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -1218,6 +1261,8 @@ def make_handler(store, allowed_hosts, allowed_nets=(), ai=None):
                 return self.send(200, {"rev": rev, "board": data})
             if u.path == "/api/version":
                 return self.send(200, version_info())
+            if u.path == "/api/update":
+                return self.send(200, updates.check())
             if u.path == "/api/execute":
                 return self.send(200, EXEC.view(watcher="watch" in parse_qs(u.query)))
             if u.path == "/mcp":
@@ -1252,6 +1297,10 @@ def make_handler(store, allowed_hosts, allowed_nets=(), ai=None):
                 return self.ai_proxy(urlparse(self.path).path)
             if urlparse(self.path).path == "/api/execute":
                 return self.execute()
+            if urlparse(self.path).path == "/api/update":
+                if not updates.request():
+                    return self.send(409, {"error": "no newer release"})
+                return self.send(200, updates.check())
             if urlparse(self.path).path == "/api/execute/ack":
                 try:
                     j = json.loads(self.body())

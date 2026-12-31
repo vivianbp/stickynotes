@@ -171,6 +171,18 @@ Rootless Podman differs from Docker in ways that matter:
 
 For a private repo the clone needs read access (a deploy key or credential helper); for a public one `git clone https://...` is enough. Check what happened with `journalctl --user -u stickynotes-update`.
 
+### The Update button
+
+The server asks GitHub (at most every few hours) for the latest release of `vivianbp/stickynotes`. When that is newer than its own `VERSION`, the page shows **Update to X** in the header. The container can't rebuild itself, so pressing it only leaves a file next to the board; a systemd user unit on the host sees it and runs `scripts/update.sh`:
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp ~/stickynotes/deploy/stickynotes-update.{service,path} ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now stickynotes-update.path
+```
+
+Adjust `ExecStart` in the service if you cloned elsewhere. The timer above is not needed for the button. Anyone who can open the page can press it; it only fast-forwards to what your `origin` has and rebuilds. Set `STICKY_RELEASE_REPO` in `.env` to watch a fork, or leave it empty to never ask GitHub. New releases are made with `scripts/release.sh X.Y.Z`.
+
 ## Version
 
 `VERSION` holds the version number (semver; bump it when you ship). The server reports it, with the git commit it was built from, at `GET /api/version`, and the page shows it at the bottom of the settings, for example "Sticky Notes v0.1.0 · abc1234". `scripts/update.sh` passes the commit to the build (`STICKY_REV`, a compose build argument); a plain `docker compose up -d --build` shows the version only.

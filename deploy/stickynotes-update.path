@@ -1,0 +1,9 @@
+[Unit]
+Description=Update stickynotes when the page's Update button is pressed
+
+[Path]
+PathExists=%h/.local/share/stickynotes/update-requested
+Unit=stickynotes-update.service
+
+[Install]
+WantedBy=default.target
